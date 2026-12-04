@@ -39,6 +39,10 @@ def _lose_an_image(images_root: Path) -> None:
     (images_root / _IMAGES[0]).unlink()
 
 
+def _change_present_annotations(images_root: Path) -> None:
+    (images_root.parent / "annotations" / "instances_val2017.json").write_bytes(b"[]")
+
+
 def _as_data_dir(images_root: Path, annotations: Path) -> Path:
     """Move the stand-in annotations to where a present copy keeps them, and return that copy's data directory."""
     present = annotations.parent / "annotations"
@@ -129,12 +133,21 @@ def test_fetch_reuses_present_copy_without_downloading(coco_copy: tuple[Path, Pa
     download.assert_not_called()
 
 
-def test_fetch_rejects_damaged_present_copy(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        pytest.param(_truncate_an_image, "val2017 does not match", id="truncated-image"),
+        pytest.param(_change_present_annotations, r"instances_val2017\.json does not match", id="changed-annotations"),
+    ],
+)
+def test_fetch_rejects_damaged_present_copy(
+    coco_copy: tuple[Path, Path], damage: Callable[[Path], None], message: str, mocker: MockerFixture
+) -> None:
     download = mocker.Mock()
     data_dir = _as_data_dir(*coco_copy)
-    _truncate_an_image(coco_copy[0])
+    damage(coco_copy[0])
 
-    with pytest.raises(RuntimeError, match="val2017 does not match"):
+    with pytest.raises(RuntimeError, match=message):
         _coco.fetch_coco_val(data_dir, download)
 
     download.assert_not_called()

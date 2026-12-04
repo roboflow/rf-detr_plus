@@ -117,17 +117,20 @@ def _replace_instance_call_impl(module: torch.nn.Module) -> None:
     module._call_impl = lambda x: stock(x) * 2
 
 
-#: Patches ``nn.Linear.forward`` before the package is imported, then restores it: the predicate must refuse the patch
-#: and accept the stock class however late it was imported.
+#: Patches the ``nn.Linear`` method named by its argument before the package is imported, then restores it: the
+#: predicate must refuse the patch and accept the stock class however late it was imported.
 _PATCH_BEFORE_IMPORT = """
+import sys
+
 import torch
 
-stock = torch.nn.Linear.forward
-torch.nn.Linear.forward = lambda self, x: stock(self, x) * 2
+name = sys.argv[1]
+stock = getattr(torch.nn.Linear, name)
+setattr(torch.nn.Linear, name, lambda self, *args, **kwargs: stock(self, *args, **kwargs) * 2)
 from rfdetr_plus.models.pe_core import _calls_as_stock_linear
 
 assert not _calls_as_stock_linear(torch.nn.Linear(4, 4)), "a patch applied before import passed as stock"
-torch.nn.Linear.forward = stock
+setattr(torch.nn.Linear, name, stock)
 assert _calls_as_stock_linear(torch.nn.Linear(4, 4)), "the stock class was refused"
 """
 
@@ -498,8 +501,9 @@ class TestPECoreEncoder:
 
         _assert_export_matches_eager(patched, exported)
 
-    def test_linear_patch_before_import_not_stock(self) -> None:
-        subprocess.run([sys.executable, "-c", _PATCH_BEFORE_IMPORT], check=True)  # noqa: S603  # fixed script
+    @pytest.mark.parametrize("name", ["forward", "__call__", "_call_impl", "_slow_forward"])
+    def test_linear_patch_before_import_not_stock(self, name: str) -> None:
+        subprocess.run([sys.executable, "-c", _PATCH_BEFORE_IMPORT, name], check=True)  # noqa: S603  # fixed script
 
     def test_stock_qkv_stays_folded_under_torch_export(self) -> None:
         """``torch.export`` swaps ``nn.Module.__call__`` for its own wrapper while tracing: that is still stock."""
