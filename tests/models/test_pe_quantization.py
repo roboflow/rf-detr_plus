@@ -158,8 +158,8 @@ class TestCompactCpuExportAccuracy:
     def test_int8_ap_drop_is_within_bound(self, scores: _Scores) -> None:
         """The compact INT8 file loses at most ``_MAX_INT8_DROP`` AP against the FP32 graph on the same images.
 
-        Both files are scored by ONNX Runtime through the same pre- and post-processing, so the image subset cancels
-        out of the difference.
+        Both files are scored by ONNX Runtime on the same images through the same pre- and post-processing; the bound
+        applies to the drop measured on that subset.
         """
         drop = scores.fp32_ap - scores.int8_ap
 

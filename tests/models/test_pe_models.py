@@ -485,6 +485,18 @@ class TestFp32OnnxExportGraph:
         assert not strided
         assert not [node.name for node in encoder_nodes if node.op_type == "Neg"]
 
+    def test_encoder_gathers_only_for_shape_arithmetic(self, cpu_export: _CpuExport) -> None:
+        """The qkv row order is folded into the weights: no encoder gather re-orders a tensor at run time."""
+        import onnx  # local: the package is optional
+
+        graph = onnx.load(cpu_export.fp32_path).graph
+        producers = {output: node.op_type for node in graph.node for output in node.output}
+
+        gathers = [node for node in graph.node if "/encoder/" in node.name and node.op_type == "Gather"]
+
+        assert gathers
+        assert not [node.name for node in gathers if producers.get(node.input[0]) != "Shape"]
+
 
 @_requires_onnx
 @pytest.mark.parametrize("cpu_export", [_ATTO_CASE], indirect=True)

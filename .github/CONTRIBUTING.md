@@ -121,8 +121,8 @@ pip install uv
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR_USERNAME/rf-detr-plus.git
-cd rf-detr-plus
+git clone https://github.com/YOUR_USERNAME/rf-detr_plus.git
+cd rf-detr_plus
 
 # Install all development dependencies, including the `onnx` extra the export tests need
 uv sync --all-groups --all-extras

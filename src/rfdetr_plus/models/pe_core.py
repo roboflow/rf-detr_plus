@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import types
+import warnings
 from contextvars import ContextVar
 from typing import Any
 
@@ -32,6 +33,9 @@ from torch.nn.functional import scaled_dot_product_attention
 from torch.utils.checkpoint import checkpoint
 
 logger = get_logger()
+
+#: ``nn.Linear.forward`` as torch ships it.
+_STOCK_LINEAR_FORWARD = nn.Linear.forward
 _CPU_EXPORT: ContextVar[bool] = ContextVar("pe_cpu_export", default=False)
 
 __all__ = [
@@ -128,6 +132,23 @@ def _half_rope_table(rope: Tensor) -> Tensor:
     return torch.cat([-sin[..., : dim // 2], sin[..., dim // 2 :], cos], dim=-1)
 
 
+def _calls_as_stock_linear(module: nn.Module) -> bool:
+    """Whether calling *module* is exactly ``linear(x, module.weight, module.bias)``.
+
+    Only then may the export read the weight instead of calling the module. Anything not positively stock counts as
+    modified: another type, a ``forward`` replaced on the class or the instance, or a forward or forward pre-hook, on
+    the module or registered for all modules.
+    """
+    registry = torch.nn.modules.module
+    return (
+        type(module) is nn.Linear
+        and nn.Linear.forward is _STOCK_LINEAR_FORWARD
+        and "forward" not in vars(module)
+        and not (module._forward_hooks or module._forward_pre_hooks)
+        and not (registry._global_forward_hooks or registry._global_forward_pre_hooks)
+    )
+
+
 def _export_attention_forward(
     self: AttentionRope,
     x: Tensor,
@@ -159,14 +180,17 @@ def _export_attention_forward(
     half_layout = rows is not None and rope is not None and not compact_cpu
     if half_layout:
         rows = rows.to(x.device)
-        hooked = self.qkv._forward_hooks or self.qkv._forward_pre_hooks
-        if type(self.qkv) is nn.Linear and not hooked:
+        if _calls_as_stock_linear(self.qkv):
             bias = None if self.qkv.bias is None else self.qkv.bias[rows]
             qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
         else:
-            # A wrapper such as PEFT's unmerged LoRA/DoRA layer adds terms its base ``weight`` lacks, and a hook (the
-            # pre-hook of ``torch.nn.utils.prune``) changes what the module computes: run it and gather its output
-            # channels, which equals gathering the effective weight's rows.
+            # Calling this qkv may compute something its ``weight`` alone does not (PEFT's unmerged LoRA/DoRA terms,
+            # a pruning pre-hook): run it and gather its output channels, which equals gathering the effective rows.
+            warnings.warn(
+                "A PE-Core-T qkv is not a stock nn.Linear call (wrapped, hooked or with a replaced forward), so export "
+                "gathers its output at run time, which is slower on some runtimes.",
+                stacklevel=2,
+            )
             qkv = self.qkv(x)[..., rows]
     else:
         qkv = self.qkv(x)
@@ -429,12 +453,12 @@ class PECoreEncoder(nn.Module):
         If every block switches, none uses ``rotate_half`` and every q/k norm is an ``nn.Identity``, the half RoPE
         layout is switched on as well: each block's ``half_rope_rows`` re-orders its q and k channels evens then odds
         per head, and :meth:`rope_for_grid` returns its rows in the matching order with rotate-half's sign folded into
-        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A plain ``nn.Linear`` qkv without
-        forward hooks has its weight and bias rows gathered, which the constant folding of ONNX export removes; any
-        other qkv, such as an unmerged PEFT LoRA or DoRA layer or a pruned linear, runs as is and has its output
-        channels gathered at run time. Otherwise every
-        ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact CPU export of
-        ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
+        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A qkv whose call is that of a
+        stock ``nn.Linear`` has its weight and bias rows gathered, which the constant folding of ONNX export removes;
+        any other qkv (an unmerged PEFT LoRA or DoRA layer, a pruned or hooked linear, a replaced ``forward``) runs as
+        is, with a warning, and has its output channels gathered at run time. Otherwise every ``half_rope_rows`` is
+        ``None`` and RoPE keeps timm's channel order. The compact CPU export of ``export_cpu_onnx()`` ignores the half
+        layout while it traces and keeps the interleaved order.
         """
         grid = (self.shape[0] // self.patch_size, self.shape[1] // self.patch_size)
         baked_grid = tuple(self.model.patch_embed.grid_size)
