@@ -45,6 +45,17 @@ _BUILD_KWARGS = {
 }
 
 
+def _assert_export_matches_eager(eager: list[torch.Tensor], exported: list[torch.Tensor]) -> None:
+    """Export features equal eager ones up to fp32 rounding.
+
+    The export graph permutes q/k channels into the half RoPE layout, which changes the summation order of the
+    attention logits but not their value, so bit equality is not expected.
+    """
+    assert len(eager) == len(exported)
+    for expected, actual in zip(eager, exported):
+        torch.testing.assert_close(actual, expected)
+
+
 def _encoder(
     patch_size: int = 20, num_windows: int = 2, grid: int = 8, out_feature_indexes: list[int] | None = None, **kwargs
 ) -> PECoreEncoder:
@@ -217,7 +228,7 @@ class TestPECoreEncoder:
         with torch.no_grad():
             exported = encoder(images)
 
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     def test_export_bakes_a_different_shape(self) -> None:
         """``export()`` bakes pos_embed and RoPE for ``shape`` so tracing never resamples at runtime."""
@@ -233,7 +244,7 @@ class TestPECoreEncoder:
 
         assert tuple(encoder.model.patch_embed.grid_size) == (12, 12)
         assert tuple(encoder.model.pos_embed.shape) == (1, 1 + 12 * 12, 192)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     def test_export_bakes_a_non_square_shape(self) -> None:
         """A non-square export shape must trace without runtime resampling, and match eager at that shape."""
@@ -248,7 +259,7 @@ class TestPECoreEncoder:
             exported = traced(images)
 
         assert "upsample_bicubic2d" not in str(traced.inlined_graph)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     @pytest.mark.parametrize("num_windows", [1, 2])
     def test_export_attention_changes_only_the_exported_copy(self, num_windows: int) -> None:
@@ -265,7 +276,7 @@ class TestPECoreEncoder:
 
         assert all("forward" not in block.attn.__dict__ for block in encoder.model.blocks)
         assert all(block.attn.forward.__func__ is _export_attention_forward for block in exported_copy.model.blocks)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     @_requires_onnx
     @pytest.mark.parametrize("num_windows", [1, 2])
@@ -316,6 +327,40 @@ class TestPECoreEncoder:
             if len(shape) >= 2 and any(dim.HasField("dim_value") and dim.dim_value == 0 for dim in shape)
         ]
         assert not empty
+
+    def test_export_keeps_the_state_dict(self) -> None:
+        """The half RoPE layout lives in export-only constants; parameters and buffers are untouched."""
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        before = {name: tensor.clone() for name, tensor in encoder.state_dict().items()}
+
+        encoder.export()
+
+        after = encoder.state_dict()
+        assert after.keys() == before.keys()
+        assert all(torch.equal(after[name], tensor) for name, tensor in before.items())
+
+    @_requires_onnx
+    def test_export_graph_has_no_strided_slices_or_neg(self) -> None:
+        """RoPE exports as contiguous halves: no stride-2 Slice (slow on Qualcomm HTP, ONNX Runtime CPU and CoreML)
+        and no Neg (unsupported by ONNX Runtime's CoreML EP, which splits the graph on it)."""
+        import onnx  # local: the package is optional
+        from onnx import numpy_helper
+
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        encoder.export()
+        buffer = io.BytesIO()
+        torch.onnx.export(encoder, (torch.randn(1, 3, 160, 160),), buffer, opset_version=17, dynamo=False)
+
+        graph = onnx.load_from_string(buffer.getvalue()).graph
+        constants = {init.name: numpy_helper.to_array(init) for init in graph.initializer}
+        constants |= {
+            node.output[0]: numpy_helper.to_array(node.attribute[0].t)
+            for node in graph.node
+            if node.op_type == "Constant"
+        }
+        steps = [constants[node.input[4]] for node in graph.node if node.op_type == "Slice" and len(node.input) > 4]
+        assert all((step == 1).all() for step in steps)
+        assert not [node for node in graph.node if node.op_type == "Neg"]
 
     def test_repeated_export_shapes_match_a_single_bake(self) -> None:
         """Baking 200x200 and then 240x240 gives the pos_embed of a single 240x240 bake.

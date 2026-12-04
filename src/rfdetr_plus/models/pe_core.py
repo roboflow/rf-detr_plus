@@ -111,6 +111,23 @@ def undo_windowing(x: Tensor, num_windows: int, patch_size: int, height: int, wi
     return x.reshape(batch, tokens_per_window * num_windows_squared, channels)
 
 
+def _half_rope_permutation(dim: int) -> Tensor:
+    """Channel order that moves interleaved RoPE pairs ``(2i, 2i + 1)`` to ``(i, i + dim / 2)``: evens, then odds."""
+    return torch.cat([torch.arange(0, dim, 2), torch.arange(1, dim, 2)])
+
+
+def _half_rope_table(rope: Tensor) -> Tensor:
+    """Re-order interleaved ``[sin | cos]`` RoPE rows for half-layout channels and fold rotate-half's sign into sin.
+
+    ``x * cos + rotate_half(x) * sin`` with ``rotate_half(x) = cat(-x2, x1)`` becomes ``x * cos + cat(x2, x1) * sin'``
+    with ``sin' = cat(-s, s)``: no Neg op (ONNX Runtime's CoreML EP does not support Neg and splits the graph on it).
+    """
+    dim = rope.shape[-1] // 2
+    perm = _half_rope_permutation(dim).to(rope.device)
+    sin, cos = rope[..., :dim][..., perm], rope[..., dim:][..., perm]
+    return torch.cat([-sin[..., : dim // 2], sin[..., dim // 2 :], cos], dim=-1)
+
+
 def _export_attention_forward(
     self: AttentionRope,
     x: Tensor,
@@ -127,13 +144,27 @@ def _export_attention_forward(
     The block's ``fused_attn`` choice is kept: scaled-dot-product attention when it is on, timm's explicit softmax path
     when it is off (``timm.layers.set_exportable`` turns it off for export). The explicit path takes no causal mask.
 
+    With ``half_rope_rows`` set by :meth:`PECoreEncoder.export`, q and k come out of the qkv projection in half-RoPE
+    channel order (a constant row gather of the weight, folded at export) and RoPE rotates two contiguous halves
+    against the table :meth:`PECoreEncoder.rope_for_grid` re-orders to match, instead of timm's interleaved
+    ``x[..., ::2]`` / ``x[..., 1::2]`` stride-2 slices, which are slow on Qualcomm HTP, ONNX Runtime CPU and CoreML.
+    Attention is unchanged: q.k is invariant under a permutation shared by q and k, and v keeps its order.
+
     Raises:
         NotImplementedError: If ``fused_attn`` is off and ``is_causal`` is set.
     """
     B, N, _ = x.shape
-    q, k, v = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
-    q, k = self.q_norm(q), self.k_norm(k)
     compact_cpu = _CPU_EXPORT.get()
+    rows = getattr(self, "half_rope_rows", None)
+    half_layout = rows is not None and rope is not None and not compact_cpu
+    if half_layout:
+        rows = rows.to(x.device)
+        bias = None if self.qkv.bias is None else self.qkv.bias[rows]
+        qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
+    else:
+        qkv = self.qkv(x)
+    q, k, v = qkv.reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4).unbind(0)
+    q, k = self.q_norm(q), self.k_norm(k)
     if compact_cpu:
         if rope is None or getattr(self, "rotate_half", False) or attn_mask is not None or is_causal:
             raise ValueError("Unsupported PE rotary attention configuration for compact CPU export")
@@ -142,6 +173,10 @@ def _export_attention_forward(
         cos = cos[..., ::2].reshape(B, N, self.head_dim // 2)
         q = _RotaryCPU.apply(q, cos, sin)
         k = _RotaryCPU.apply(k, cos, sin)
+    elif half_layout:
+        sin, cos = rope.chunk(2, dim=-1)  # sin pre-signed by _half_rope_table
+        q = (q * cos + torch.cat(q.chunk(2, dim=-1)[::-1], dim=-1) * sin).type_as(v)
+        k = (k * cos + torch.cat(k.chunk(2, dim=-1)[::-1], dim=-1) * sin).type_as(v)
     elif rope is not None:
         half = getattr(self, "rotate_half", False)
         q = apply_rot_embed_cat(q, rope, half=half).type_as(v)
@@ -346,11 +381,16 @@ class PECoreEncoder(nn.Module):
         """
         rope = self.model.rope
         if (grid_h, grid_w) == tuple(rope.feat_shape):
-            return rope.get_embed()
-        device, dtype = rope.pos_embed.device, rope.pos_embed.dtype
-        if hasattr(rope, "_build_embed_cat"):  # timm >= 1.0.31 dropped ``_get_pos_embed_values``
-            return rope._build_embed_cat([grid_h, grid_w], rope.bands, device=device, dtype=dtype)
-        return rope._get_pos_embed_values([grid_h, grid_w], device=device, dtype=dtype)
+            rows = rope.get_embed()
+        else:
+            device, dtype = rope.pos_embed.device, rope.pos_embed.dtype
+            if hasattr(rope, "_build_embed_cat"):  # timm >= 1.0.31 dropped ``_get_pos_embed_values``
+                rows = rope._build_embed_cat([grid_h, grid_w], rope.bands, device=device, dtype=dtype)
+            else:
+                rows = rope._get_pos_embed_values([grid_h, grid_w], device=device, dtype=dtype)
+        if getattr(self, "_half_rope", False) and not _CPU_EXPORT.get():
+            rows = _half_rope_table(rows)  # export graphs only, matching the blocks' half_rope_rows
+        return rows
 
     def set_export_shape(self, shape: tuple[int, int]) -> None:
         """Bake position embeddings for *shape* before export tracing (called by ``rfdetr``'s export preparation).
@@ -397,6 +437,22 @@ class PECoreEncoder(nn.Module):
                 attn.forward = types.MethodType(_export_attention_forward, attn)
             else:
                 unswapped += 1
+        # Half-layout RoPE for the export graph: every block must take the export forward, rotate interleaved pairs
+        # and have no per-channel q/k norm, since the permutation is applied to q and k right after the projection.
+        self._half_rope = not unswapped and all(
+            not getattr(b.attn, "rotate_half", False)
+            and isinstance(b.attn.q_norm, nn.Identity)
+            and isinstance(b.attn.k_norm, nn.Identity)
+            for b in self.model.blocks
+        )
+        for block in self.model.blocks:
+            attn = block.attn
+            if self._half_rope:
+                rows = torch.arange(3 * attn.num_heads * attn.head_dim).view(3, attn.num_heads, attn.head_dim)
+                rows[:2] = rows[:2][..., _half_rope_permutation(attn.head_dim)]  # q and k only
+                attn.half_rope_rows = rows.flatten()
+            else:
+                attn.half_rope_rows = None
         if unswapped:
             logger.warning(
                 "%d of %d PE-Core-T attention blocks keep timm's forward in the export graph; onnx2tf (tflite) may "
