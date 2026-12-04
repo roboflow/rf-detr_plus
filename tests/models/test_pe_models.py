@@ -28,15 +28,13 @@ from rfdetr.detr import RFDETR
 from rfdetr.export._backend import _switch_to_export_mode
 from rfdetr.export.prepare import prepare_export_graph
 from rfdetr.models import build_model
-from rfdetr.utilities.imports import _IS_PEFT_INSTALLED
 from rfdetr.utilities.tensors import NestedTensor
 from timm.layers import resample_abs_pos_embed
 
 from rfdetr_plus import RFDETRAtto, RFDETRFemto, RFDETRPico
 from rfdetr_plus.models import RFDETRAttoConfig, RFDETRFemtoConfig, RFDETRPicoConfig
-from tests._markers import _requires_onnx
+from tests._markers import _requires_onnx, _requires_peft
 
-_requires_peft = pytest.mark.skipif(not _IS_PEFT_INSTALLED, reason="peft not installed")
 _POS_EMBED_KEY = "backbone.0.encoder.model.pos_embed"
 _MODELS = {
     "atto": (RFDETRAtto, RFDETRAttoConfig),

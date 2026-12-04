@@ -159,8 +159,13 @@ def _export_attention_forward(
     half_layout = rows is not None and rope is not None and not compact_cpu
     if half_layout:
         rows = rows.to(x.device)
-        bias = None if self.qkv.bias is None else self.qkv.bias[rows]
-        qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
+        if type(self.qkv) is nn.Linear:
+            bias = None if self.qkv.bias is None else self.qkv.bias[rows]
+            qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
+        else:
+            # A wrapper such as PEFT's unmerged LoRA/DoRA layer adds terms its base ``weight`` lacks: run it and gather
+            # its output channels, which equals gathering the effective weight's rows.
+            qkv = self.qkv(x)[..., rows]
     else:
         qkv = self.qkv(x)
     q, k, v = qkv.reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4).unbind(0)

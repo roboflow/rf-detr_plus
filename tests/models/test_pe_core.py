@@ -28,9 +28,12 @@ from rfdetr_plus.models.pe_core import (
     get_pe_weight_decay_rate,
     undo_windowing,
 )
-from tests._markers import _requires_onnx
+from tests._markers import _requires_onnx, _requires_peft
+from tests.models.helpers import perturb_lora_b
 
 _OUT_FEATURE_INDEXES = [2, 5, 8, 11]
+#: Absolute tolerance ``torch.testing.assert_close`` applies to float32, and so ``_assert_export_matches_eager``.
+_FP32_ATOL = 1e-5
 #: Keyword arguments of ``PECoreBackbone._build_encoder`` for a small valid encoder.
 _BUILD_KWARGS = {
     "out_feature_indexes": _OUT_FEATURE_INDEXES,
@@ -69,6 +72,15 @@ def _encoder(
         load_pretrained_weights=False,
         **kwargs,
     )
+
+
+def _add_dora_adapters(encoder: PECoreEncoder) -> PECoreEncoder:
+    """Wrap every qkv projection in a DoRA adapter with nonzero weights, as ``backbone_lora`` does before merging."""
+    from peft import LoraConfig, inject_adapter_in_model  # local: the package is optional
+
+    inject_adapter_in_model(LoraConfig(r=16, lora_alpha=16, use_dora=True, target_modules=["qkv"]), encoder)
+    perturb_lora_b(encoder)
+    return encoder.eval()
 
 
 class TestWindowing:
@@ -277,6 +289,43 @@ class TestPECoreEncoder:
         assert all("forward" not in block.attn.__dict__ for block in encoder.model.blocks)
         assert all(block.attn.forward.__func__ is _export_attention_forward for block in exported_copy.model.blocks)
         _assert_export_matches_eager(eager, exported)
+
+    @_requires_peft
+    def test_export_keeps_unmerged_lora_adapters(self) -> None:
+        """An exported encoder whose qkv still carries unmerged DoRA adapters matches the adapted eager encoder.
+
+        rfdetr bakes the export shape (``set_export_shape``, hence ``export()``) while ``backbone_lora`` adapters still
+        wrap qkv, and merges them only afterwards. The half RoPE layout must therefore run the wrapper rather than read
+        its base weight, which would drop the adapter terms from every export forward before the merge.
+        """
+        encoder = _add_dora_adapters(_encoder(patch_size=20, num_windows=2, grid=8))
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            adapted = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        assert all(block.attn.half_rope_rows is not None for block in encoder.model.blocks)
+        _assert_export_matches_eager(adapted, exported)
+
+    @_requires_peft
+    def test_lora_adapters_move_features_far_beyond_the_export_tolerance(self) -> None:
+        """The adapters of the unmerged-adapter export test change every feature map by over 1000x its tolerance.
+
+        Control for ``test_export_keeps_unmerged_lora_adapters``: adapters too weak to move the features past the
+        export-vs-eager tolerance would let that test pass even with the adapter terms dropped.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            plain = encoder(images)
+
+        with torch.no_grad():
+            adapted = _add_dora_adapters(encoder)(images)
+
+        assert min(float((a - p).abs().max()) for a, p in zip(adapted, plain)) > 1000 * _FP32_ATOL
 
     @_requires_onnx
     @pytest.mark.parametrize("num_windows", [1, 2])
