@@ -16,7 +16,7 @@ from rfdetr.datasets._develop import (
 )
 from rfdetr.utilities.reproducibility import seed_all
 
-from tests._coco import COCO_VAL_URLS, check_coco_val
+from tests._coco import fetch_coco_val
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_DIR = _PROJECT_ROOT / "data"
@@ -29,18 +29,8 @@ def download_coco_val() -> tuple[Path, Path]:
     Returns:
         Tuple containing the images root directory and annotations file path.
     """
-    images_root = _DATA_DIR / "val2017"
-    annotations_path = _DATA_DIR / "annotations" / "instances_val2017.json"
-
-    lock_path = _DATA_DIR / ".coco_download.lock"
-    with _download_lock(lock_path):
-        if not images_root.exists():
-            _download_and_extract(COCO_VAL_URLS["val2017"], _DATA_DIR)
-        if not annotations_path.exists():
-            _download_and_extract(COCO_VAL_URLS["annotations"], _DATA_DIR)
-        check_coco_val(images_root, annotations_path)
-
-    return images_root, annotations_path
+    with _download_lock(_DATA_DIR / ".coco_download.lock"):
+        return fetch_coco_val(_DATA_DIR, _download_and_extract)
 
 
 @pytest.fixture(autouse=True)

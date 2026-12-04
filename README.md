@@ -82,6 +82,10 @@ model = RFDETRXLarge(accept_platform_model_license=True)
 model.train(dataset_dir="path/to/dataset", epochs=50, lr=1e-4)
 ```
 
+### Faster Standard Export of Atto, Femto and Pico
+
+From `1.3.1`, `model.export()` graphs of Atto, Femto and Pico apply RoPE to contiguous channel halves, which several runtimes run faster. Re-export ONNX files made with earlier versions to get it.
+
 ### Export Atto, Femto or Pico for CPU
 
 Install `pip install "rfdetr-plus[onnx]"`. The compact ONNX export uses batch size one at the detector's configured resolution and targets the standard encoder and decoder layout for each size. It derives its weights from the loaded model and computes activation scales at inference time.
@@ -110,8 +114,6 @@ The encoder uses fused rotary and attention operators. Every size quantizes the 
 The export fails before tracing for any other size, for a non-PE-Core-T encoder, and for Femto or Pico with fewer than two decoder layers. The file uses ONNX opset 23, so run it with `onnxruntime>=1.23.2`, the tested floor.
 
 This differs from the base `model.export(format="onnx", quantization="int8")`, which writes a static QDQ model with INT8 weights and activations and requires `calibration_data`. The compact export needs no calibration data. `output_name` follows the base full-stem semantics: the file is `{output_name}.onnx`, and the default is the model's size name plus `-cpu`, such as `rfdetr-atto-cpu.onnx`. Compare the compact export with `model.export(format="onnx")` on your validation images and target CPU to measure the accuracy and latency trade-off.
-
-From `1.3.1`, `model.export()` graphs of Atto, Femto and Pico apply RoPE to contiguous channel halves, which several runtimes run faster. Re-export ONNX files made with earlier versions to get it.
 
 ## Documentation
 

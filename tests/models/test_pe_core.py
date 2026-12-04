@@ -10,6 +10,9 @@ All encoders here are built from timm's architecture without pretrained weights,
 
 import copy
 import io
+import subprocess
+import sys
+import warnings
 from argparse import Namespace
 from collections.abc import Callable
 
@@ -21,6 +24,7 @@ from timm.layers.attention import AttentionRope
 from torch.nn.modules.module import register_module_forward_hook, register_module_forward_pre_hook
 from torch.utils.hooks import RemovableHandle
 
+from rfdetr_plus.models import pe_core
 from rfdetr_plus.models.pe_core import (
     _CPU_EXPORT,
     PE_CORE_T_ENCODER,
@@ -106,6 +110,26 @@ def _register_input_doubling_pre_hook(module: torch.nn.Module) -> None:
 def _replace_instance_forward(module: torch.nn.Module) -> None:
     stock = module.forward
     module.forward = lambda x: stock(x) * 2
+
+
+def _replace_instance_call_impl(module: torch.nn.Module) -> None:
+    stock = module._call_impl
+    module._call_impl = lambda x: stock(x) * 2
+
+
+#: Patches ``nn.Linear.forward`` before the package is imported, then restores it: the predicate must refuse the patch
+#: and accept the stock class however late it was imported.
+_PATCH_BEFORE_IMPORT = """
+import torch
+
+stock = torch.nn.Linear.forward
+torch.nn.Linear.forward = lambda self, x: stock(self, x) * 2
+from rfdetr_plus.models.pe_core import _calls_as_stock_linear
+
+assert not _calls_as_stock_linear(torch.nn.Linear(4, 4)), "a patch applied before import passed as stock"
+torch.nn.Linear.forward = stock
+assert _calls_as_stock_linear(torch.nn.Linear(4, 4)), "the stock class was refused"
+"""
 
 
 class _SubclassedAttention(AttentionRope):
@@ -390,6 +414,7 @@ class TestPECoreEncoder:
             pytest.param(_register_output_doubling_hook, id="forward-hook"),
             pytest.param(_register_input_doubling_pre_hook, id="forward-pre-hook"),
             pytest.param(_replace_instance_forward, id="instance-forward"),
+            pytest.param(_replace_instance_call_impl, id="instance-call-impl"),
         ],
     )
     def test_export_computes_what_a_modified_linear_qkv_computes(
@@ -438,14 +463,49 @@ class TestPECoreEncoder:
 
         _assert_export_matches_eager(hooked, exported)
 
+    @pytest.mark.parametrize("name", ["forward", "__call__", "_call_impl"])
+    def test_export_computes_what_a_patched_linear_class_computes(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A patch on ``nn.Linear`` itself leaves every instance looking stock, yet changes what calling it computes."""
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        stock = getattr(torch.nn.Linear, name)
+        monkeypatch.setattr(torch.nn.Linear, name, lambda module, x: stock(module, x) * 1.5)
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            patched = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        _assert_export_matches_eager(patched, exported)
+
+    def test_a_linear_patch_made_before_import_is_not_taken_for_stock(self) -> None:
+        subprocess.run([sys.executable, "-c", _PATCH_BEFORE_IMPORT], check=True)  # noqa: S603  # fixed script
+
+    def test_a_stock_qkv_stays_folded_while_torch_export_traces(self) -> None:
+        """``torch.export`` swaps ``nn.Module.__call__`` for its own wrapper while tracing: that is still stock."""
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        encoder.export()
+
+        with warnings.catch_warnings(record=True) as caught, torch.no_grad():
+            warnings.simplefilter("always")
+            torch.export.export(encoder, (torch.randn(1, 3, 160, 160),), strict=False)
+
+        assert not [record for record in caught if "stock nn.Linear" in str(record.message)]
+
     def test_export_warns_when_a_qkv_cannot_be_folded(self) -> None:
         """The runtime gather costs speed on some runtimes, so it is announced rather than silent."""
         encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
         encoder.model.blocks[0].attn.qkv.register_forward_hook(lambda *_: None)
         encoder.export()
 
-        with pytest.warns(UserWarning, match="gathers its output at run time"), torch.no_grad():
+        with pytest.warns(UserWarning, match="gathers its output at run time") as caught, torch.no_grad():
             encoder(torch.randn(1, 3, 160, 160))
+
+        sources = {record.filename for record in caught if "gathers its output" in str(record.message)}
+        assert sources == {pe_core.__file__}
 
     @_requires_peft
     def test_lora_adapters_move_features_far_beyond_the_export_tolerance(self) -> None:

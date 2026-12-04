@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pytest_mock import MockerFixture
 
 from tests import _coco
 
@@ -60,3 +61,55 @@ def test_content_check_rejects_changed_annotations(coco_copy: tuple[Path, Path])
 
     with pytest.raises(RuntimeError, match=r"instances_val2017\.json does not match"):
         _coco.check_coco_val(images_root, annotations)
+
+
+def _publisher(images_root: Path, annotations: Path) -> Callable[[str, Path], None]:
+    """A download stand-in whose archives hold the given copy plus members nobody asked for."""
+
+    def download(url: str, destination: Path) -> None:
+        if url == _coco.COCO_VAL_URLS["val2017"]:
+            (destination / "val2017").mkdir()
+            for image in images_root.glob("*.jpg"):
+                (destination / "val2017" / image.name).write_bytes(image.read_bytes())
+            (destination / "val2017" / "planted.txt").write_text("planted")
+        else:
+            (destination / "annotations").mkdir()
+            (destination / "annotations" / annotations.name).write_bytes(annotations.read_bytes())
+            (destination / "annotations" / "captions_val2017.json").write_text("{}")
+        (destination / "planted.txt").write_text("planted")
+
+    return download
+
+
+def _files(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
+
+
+def test_fetch_publishes_only_the_verified_files(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+
+    _coco.fetch_coco_val(data_dir, _publisher(*coco_copy))
+
+    assert _files(data_dir) == {*(f"val2017/{name}" for name in _IMAGES), "annotations/instances_val2017.json"}
+
+
+def test_fetch_publishes_nothing_when_the_download_differs(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _truncate_an_image(coco_copy[0])
+
+    with pytest.raises(RuntimeError, match="val2017 does not match"):
+        _coco.fetch_coco_val(data_dir, _publisher(*coco_copy))
+
+    assert not list(data_dir.iterdir())
+
+
+def test_fetch_reuses_a_present_copy_without_downloading(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
+    download = mocker.Mock()
+    images_root, annotations = coco_copy
+    present = annotations.parent / "annotations"
+    present.mkdir()
+    annotations.rename(present / annotations.name)
+
+    _coco.fetch_coco_val(images_root.parent, download)
+
+    download.assert_not_called()

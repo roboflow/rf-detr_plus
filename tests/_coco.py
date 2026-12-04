@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 #: COCO val2017 over HTTPS. ``rfdetr``'s own defaults are plain HTTP, and ``images.cocodataset.org`` presents no
 #: certificate for its name, so these use the path-style URL of the same S3 bucket.
@@ -32,6 +34,20 @@ def images_sha256(images_root: Path) -> str:
     return total.hexdigest()
 
 
+def _mismatch(path: Path) -> RuntimeError:
+    return RuntimeError(f"{path} does not match COCO val2017; delete it and rerun to download again.")
+
+
+def _check_images(images_root: Path) -> None:
+    if images_sha256(images_root) != _IMAGES_SHA256:
+        raise _mismatch(images_root)
+
+
+def _check_annotations(annotations_path: Path) -> None:
+    if hashlib.sha256(annotations_path.read_bytes()).hexdigest() != _ANNOTATIONS_SHA256:
+        raise _mismatch(annotations_path)
+
+
 def check_coco_val(images_root: Path, annotations_path: Path) -> None:
     """Reject a COCO val2017 copy that differs from the published one, such as a partial extraction.
 
@@ -42,7 +58,45 @@ def check_coco_val(images_root: Path, annotations_path: Path) -> None:
     Raises:
         RuntimeError: Naming the path whose content does not match its pinned digest.
     """
-    if hashlib.sha256(annotations_path.read_bytes()).hexdigest() != _ANNOTATIONS_SHA256:
-        raise RuntimeError(f"{annotations_path} does not match COCO val2017; delete it and rerun to download again.")
-    if images_sha256(images_root) != _IMAGES_SHA256:
-        raise RuntimeError(f"{images_root} does not match COCO val2017; delete it and rerun to download again.")
+    _check_annotations(annotations_path)
+    _check_images(images_root)
+
+
+def fetch_coco_val(data_dir: Path, download: Callable[[str, Path], None]) -> tuple[Path, Path]:
+    """Return the checked val2017 copy under *data_dir*, fetching a missing part through a private staging directory.
+
+    An archive is extracted away from *data_dir*, and only the files that passed the content check are moved into it, so
+    an unexpected archive member never reaches the shared cache.
+
+    Args:
+        data_dir: Shared data directory.
+        download: Downloads the archive at a URL and extracts it into a directory.
+
+    Returns:
+        Tuple containing the images root directory and annotations file path.
+
+    Raises:
+        RuntimeError: If a downloaded or an already present part does not match its pinned digest.
+    """
+    images_root = data_dir / "val2017"
+    annotations_path = data_dir / "annotations" / "instances_val2017.json"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    if not images_root.exists():
+        with TemporaryDirectory(dir=data_dir) as staging:
+            download(COCO_VAL_URLS["val2017"], Path(staging))
+            extracted = Path(staging) / "val2017"
+            _check_images(extracted)
+            verified = Path(staging) / "verified"
+            verified.mkdir()
+            for image in extracted.glob("*.jpg"):
+                image.rename(verified / image.name)
+            verified.rename(images_root)
+    if not annotations_path.exists():
+        with TemporaryDirectory(dir=data_dir) as staging:
+            download(COCO_VAL_URLS["annotations"], Path(staging))
+            extracted = Path(staging) / "annotations" / annotations_path.name
+            _check_annotations(extracted)
+            annotations_path.parent.mkdir(exist_ok=True)
+            extracted.rename(annotations_path)
+    check_coco_val(images_root, annotations_path)
+    return images_root, annotations_path

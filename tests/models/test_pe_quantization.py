@@ -35,9 +35,10 @@ _FP32_AP = {"rfdetr-atto": 34.23, "rfdetr-femto": 41.10, "rfdetr-pico": 45.05}
 _FP32_AP_TOLERANCE = 0.2
 
 #: Largest AP the compact INT8 file may lose against the FP32 graph. Dynamic-INT8 AP is sensitive to fp32 rounding: on
-#: unchanged weights the drop ranged from -0.01 to 0.61 AP across CI runs, ONNX Runtime graph-optimisation levels and
-#: 1e-6 relative input noise, so a bound inside that range fails at random. The bound catches large regressions, such as
-#: dropping the per-channel weight scales (15 to 20 AP lost); recipe changes worth less than about 1 AP pass unnoticed.
+#: unchanged weights the drop ranged from 0.12 to 0.57 AP across CI runs and from -0.01 to 0.61 AP locally, with ONNX
+#: Runtime graph optimisation off or 1e-6 relative input noise, so a bound inside that range fails at random. The bound
+#: limits the total drop: it catches large regressions, such as dropping the per-channel weight scales (15 to 20 AP
+#: lost), and does not reliably catch a recipe change that costs less than 1 AP.
 _MAX_INT8_DROP = 1.0
 
 #: Confidence floor of the scored detections; COCO AP needs the low-confidence tail.
