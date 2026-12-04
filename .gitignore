@@ -166,3 +166,6 @@ debugging/
 .reports/
 .temp/
 releases/
+
+# Local copies of benchmark notebooks
+notebooks/
