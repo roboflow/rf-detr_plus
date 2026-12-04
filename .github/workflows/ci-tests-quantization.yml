@@ -49,7 +49,7 @@ jobs:
           path: ../data
           key: coco-val2017-v2
 
-      # Dynamic-INT8 AP is sensitive to fp32 rounding, which can differ between CPUs; the runner label does not fix one.
+      # The compact INT8 AP drop differs between CI runs, cause unproven; the runner label does not fix a CPU, so record it.
       - name: 🔎 Record the runner CPU
         run: lscpu
 

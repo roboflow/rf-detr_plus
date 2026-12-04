@@ -137,15 +137,18 @@ def _source_file(function: object) -> str:
 
 
 def _calls_as_stock_linear(module: nn.Module) -> bool:
-    """Whether calling *module* is exactly ``linear(x, module.weight, module.bias)``.
+    """Whether calling *module* is ``linear(x, module.weight, module.bias)``, as far as these checks can tell.
 
-    Only then may the export read the weight instead of calling the module. The proof is positive: the type is
-    ``nn.Linear``; ``forward`` is the one in torch's ``linear`` source; every function a module call dispatches through
-    (``__call__``, ``_call_impl`` and, while ``torch.jit`` traces, ``_slow_forward``) is written in torch, which
-    includes the wrappers torch's own tracers install (``torch.export`` swaps ``nn.Module.__call__``), so a patch from
+    Only then may the export read the weight instead of calling the module. The checks pass when: the type is
+    ``nn.Linear``; ``forward`` is the one in torch's ``linear`` source; ``__call__``, ``_call_impl`` and
+    ``_slow_forward`` (the path a module call takes while ``torch.jit`` traces) are written in torch, which includes the
+    wrappers torch's own tracers install (``torch.export`` swaps ``nn.Module.__call__``), so a patch of these from
     elsewhere counts as modified whether it was applied before or after this module was imported; the instance shadows
     no method of the class and holds no compiled call; and no forward or forward pre-hook is registered, on the module
     or for all modules.
+
+    Patches of ``nn.Linear`` attribute lookup (``__getattribute__``) and of other ``torch`` internals these checks do
+    not read are unsupported: they go undetected, and the export may leave what they compute out of the graph.
     """
     if type(module) is not nn.Linear:
         return False
@@ -473,12 +476,13 @@ class PECoreEncoder(nn.Module):
         If every block switches, none uses ``rotate_half`` and every q/k norm is an ``nn.Identity``, the half RoPE
         layout is switched on as well: each block's ``half_rope_rows`` re-orders its q and k channels evens then odds
         per head, and :meth:`rope_for_grid` returns its rows in the matching order with rotate-half's sign folded into
-        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A qkv called as a stock
-        ``nn.Linear`` (see :func:`_calls_as_stock_linear`) has its weight and bias rows gathered, which the constant
-        folding of ONNX export removes; any other qkv, for example an unmerged PEFT LoRA or DoRA layer or a pruned
-        linear, runs as is, with a warning, and has its output channels gathered at run time. Otherwise every
-        ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact CPU export of
-        ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
+        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A qkv that passes
+        :func:`_calls_as_stock_linear` has its weight and bias rows gathered, which the constant folding of ONNX export
+        removes; one that fails it, for example an unmerged PEFT LoRA or DoRA layer or a pruned linear, runs as is, with
+        a warning, and has its output channels gathered at run time. Patching ``nn.Linear`` attribute lookup or other
+        ``torch`` internals that function does not check is unsupported. Otherwise every ``half_rope_rows`` is ``None``
+        and RoPE keeps timm's channel order. The compact CPU export of ``export_cpu_onnx()`` ignores the half layout
+        while it traces and keeps the interleaved order.
         """
         grid = (self.shape[0] // self.patch_size, self.shape[1] // self.patch_size)
         baked_grid = tuple(self.model.patch_embed.grid_size)

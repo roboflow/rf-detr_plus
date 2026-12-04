@@ -39,6 +39,14 @@ def _lose_an_image(images_root: Path) -> None:
     (images_root / _IMAGES[0]).unlink()
 
 
+def _as_data_dir(images_root: Path, annotations: Path) -> Path:
+    """Move the stand-in annotations to where a present copy keeps them, and return that copy's data directory."""
+    present = annotations.parent / "annotations"
+    present.mkdir()
+    annotations.rename(present / annotations.name)
+    return images_root.parent
+
+
 def test_content_check_accepts_matching_copy(coco_copy: tuple[Path, Path]) -> None:
     _coco.check_coco_val(*coco_copy)
 
@@ -103,13 +111,30 @@ def test_fetch_publishes_nothing_on_differing_download(coco_copy: tuple[Path, Pa
     assert not list(data_dir.iterdir())
 
 
+def test_fetch_withholds_differing_annotations(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    coco_copy[1].write_bytes(b"[]")
+
+    with pytest.raises(RuntimeError, match=r"instances_val2017\.json does not match"):
+        _coco.fetch_coco_val(data_dir, _publisher(*coco_copy))
+
+    assert _files(data_dir) == {f"val2017/{name}" for name in _IMAGES}
+
+
 def test_fetch_reuses_present_copy_without_downloading(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
     download = mocker.Mock()
-    images_root, annotations = coco_copy
-    present = annotations.parent / "annotations"
-    present.mkdir()
-    annotations.rename(present / annotations.name)
 
-    _coco.fetch_coco_val(images_root.parent, download)
+    _coco.fetch_coco_val(_as_data_dir(*coco_copy), download)
+
+    download.assert_not_called()
+
+
+def test_fetch_rejects_damaged_present_copy(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
+    download = mocker.Mock()
+    data_dir = _as_data_dir(*coco_copy)
+    _truncate_an_image(coco_copy[0])
+
+    with pytest.raises(RuntimeError, match="val2017 does not match"):
+        _coco.fetch_coco_val(data_dir, download)
 
     download.assert_not_called()
