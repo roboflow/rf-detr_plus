@@ -382,7 +382,12 @@ class PECoreEncoder(nn.Module):
             grid_w: Patch columns.
 
         Returns:
-            The cached rows for the stored grid; otherwise the rows timm's ``update_feat_shape`` would compute.
+            The cached rows for the stored grid; otherwise the rows timm's ``update_feat_shape`` would compute. Each
+            row is ``[sin | cos]`` in timm's interleaved channel order, except while :meth:`export` has switched on the
+            half RoPE layout (every block on the export attention, none with ``rotate_half``, all q/k norms
+            ``nn.Identity``) and the compact CPU export of ``export_cpu_onnx()`` is not running. Then the sin and cos
+            halves each have their columns re-ordered evens then odds, and the first half of the re-ordered sin columns
+            is negated, which folds rotate-half's sign into the table.
         """
         rope = self.model.rope
         if (grid_h, grid_w) == tuple(rope.feat_shape):
@@ -413,10 +418,20 @@ class PECoreEncoder(nn.Module):
         """Bake the position embedding and RoPE for ``shape`` so the traced forward never resamples.
 
         Runtime pos_embed resampling uses antialiased bicubic interpolation, which ONNX cannot express. Attention also
-        switches to :func:`_export_attention_forward`, which computes the same values with a graph onnx2tf converts.
-        Eager use after ``export()`` sees the model in its baked, export-time configuration. Idempotent for an
-        unchanged ``shape``; after ``shape`` changes, the next call re-bakes from the original position embedding so
+        switches to :func:`_export_attention_forward`, which computes the same values up to floating-point rounding
+        with a graph onnx2tf converts; a block it cannot reproduce keeps timm's forward, with a warning. Eager use
+        after ``export()`` sees the model in its baked, export-time configuration. Idempotent for an unchanged
+        ``shape``; after ``shape`` changes, the next call re-bakes from the original position embedding so
         interpolation losses never accumulate.
+
+        If every block switches, none uses ``rotate_half`` and every q/k norm is an ``nn.Identity``, the half RoPE
+        layout is switched on as well: each block's ``half_rope_rows`` re-orders its q and k channels evens then odds
+        per head, and :meth:`rope_for_grid` returns its rows in the matching order with rotate-half's sign folded into
+        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A plain ``nn.Linear`` qkv has
+        its weight and bias rows gathered, which the constant folding of ONNX export removes; any other qkv, such as an
+        unmerged PEFT LoRA or DoRA layer, runs as is and has its output channels gathered at run time. Otherwise every
+        ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact CPU export of
+        ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
         """
         grid = (self.shape[0] // self.patch_size, self.shape[1] // self.patch_size)
         baked_grid = tuple(self.model.patch_embed.grid_size)
