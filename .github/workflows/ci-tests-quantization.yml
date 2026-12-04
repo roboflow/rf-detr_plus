@@ -38,15 +38,21 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           activate-environment: true
 
+      # `onnxruntime` is pinned so a new release cannot change the measured AP unnoticed. The pin does not explain why
+      # the drop differs between runs: runs on one version differed too.
       - name: 🚀 Install Packages
-        run: uv pip install -e ".[onnx]" --group tests
+        run: uv pip install -e ".[onnx]" --group tests "onnxruntime==1.32.0"
 
       # The `download_coco_val` fixture fetches COCO val2017 (about 1 GB) into `data/` beside the checkout
-      # (`parents[2]` of `tests/conftest.py`, so `../data` from the workspace) when it is missing.
+      # (`parents[2]` of `tests/conftest.py`) when it is missing. `actions/cache` rejects a path with `..`, so the
+      # directory is spelled out as an absolute path.
+      - name: 📂 Locate the COCO directory
+        run: echo "COCO_DATA_DIR=$(dirname "$GITHUB_WORKSPACE")/data" >> "$GITHUB_ENV"
+
       - name: 💾 Cache COCO val2017
         uses: actions/cache@v6
         with:
-          path: ../data
+          path: ${{ env.COCO_DATA_DIR }}
           key: coco-val2017-v2
 
       # The compact INT8 AP drop differs between CI runs, cause unproven; the runner label does not fix a CPU, so record it.

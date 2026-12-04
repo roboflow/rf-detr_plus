@@ -26,19 +26,21 @@ from rfdetr_plus import RFDETRAtto, RFDETRFemto, RFDETRPico
 from tests._markers import _requires_onnx
 
 #: First val2017 images (sorted by id) scored by every test, small enough for a CPU runner.
-_NUM_IMAGES = 500
+_NUM_IMAGES = 2000
 
 #: AP of each size's FP32 ONNX export on those images.
-_FP32_AP = {"rfdetr-atto": 34.23, "rfdetr-femto": 41.10, "rfdetr-pico": 45.05}
+_FP32_AP = {"rfdetr-atto": 32.17, "rfdetr-femto": 39.27, "rfdetr-pico": 43.08}
 
-#: Largest shift of the FP32 AP from its reference. FP32 AP moved by at most 0.02 across CI runs and 1e-6 input noise.
+#: Largest shift of the FP32 AP from its reference. On the first 500 images, FP32 AP moved by at most 0.02 across CI
+#: runs and 1e-6 input noise.
 _FP32_AP_TOLERANCE = 0.2
 
-#: Largest AP the compact INT8 file may lose against the FP32 graph. On unchanged weights the drop ranged from 0.12 to
-#: 0.57 AP across CI runs, so a bound inside that range fails at random. Local runs with ONNX Runtime graph optimisation
-#: off or 1e-6 relative input noise moved the drop too. The bound limits the total drop: it catches large regressions,
-#: such as dropping the per-channel weight scales (15 to 20 AP lost), and does not reliably catch a recipe change that
-#: costs less than 1 AP.
+#: Largest AP the compact INT8 file may lose against the FP32 graph, one bound for every size. On unchanged weights the
+#: drop differs between runs, so a bound near a measured drop fails at random. Twelve CI runs on the first 500 images
+#: gave 0.12 to 0.15 for Atto, 0.36 to 0.57 for Femto and 0.33 to 0.51 for Pico; one local run on 2000 images gave 0.19,
+#: 0.12 and 0.36. Local runs with ONNX Runtime graph optimisation off or 1e-6 relative input noise moved the drop too.
+#: The bound limits the total drop: it catches large regressions, such as dropping the per-channel weight scales (15 to
+#: 20 AP lost on 500 images), and does not reliably catch a recipe change that costs less than 1 AP.
 _MAX_INT8_DROP = 1.0
 
 #: Confidence floor of the scored detections; COCO AP needs the low-confidence tail.
@@ -152,7 +154,8 @@ class TestCompactCpuExportAccuracy:
     def test_fp32_ap_matches_reference(self, scores: _Scores) -> None:
         """The plain FP32 ONNX export keeps the AP of the released weights.
 
-        The INT8 drop compares two exports of the same code, so only this check sees a change that moves both.
+        The INT8 drop compares two exports of the same code, so only this check sees a change that moves both by the same
+        amount.
         """
         assert scores.fp32_ap == pytest.approx(_FP32_AP[scores.size], abs=_FP32_AP_TOLERANCE)
 

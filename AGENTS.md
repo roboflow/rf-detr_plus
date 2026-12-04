@@ -92,7 +92,7 @@ uv run --no-sync pytest src/ tests/ -m "not gpu and not quantization" --cov=rfde
 # GPU tests (requires GPU)
 uv run --no-sync pytest src/ tests/ -m gpu
 
-# Quantization accuracy-drop tests (download COCO val2017 and weights, several minutes on CPU)
+# Quantization accuracy-drop tests (download COCO val2017 and weights, over ten minutes on CPU)
 uv run --no-sync pytest tests/ -m quantization -s
 
 # Pre-commit checks (ALWAYS run before committing)
