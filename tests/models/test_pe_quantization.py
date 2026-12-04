@@ -154,8 +154,8 @@ class TestCompactCpuExportAccuracy:
     def test_fp32_ap_matches_reference(self, scores: _Scores) -> None:
         """The plain FP32 ONNX export keeps the AP of the released weights.
 
-        The INT8 drop compares two exports of the same code, so only this check sees a change that moves both by the same
-        amount.
+        The INT8 drop compares two exports of the same code, so only this check sees a change that moves both by the
+        same amount.
         """
         assert scores.fp32_ap == pytest.approx(_FP32_AP[scores.size], abs=_FP32_AP_TOLERANCE)
 
