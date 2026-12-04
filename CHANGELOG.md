@@ -1,10 +1,21 @@
 # Changelog
 
+## Unreleased
+
+-
+
 ## 1.3.1 — 2026-12-04
 
 ### Changed
 
-- Faster `export()` graphs for `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`: the PE-Core-T encoder attention now applies RoPE to contiguous channel halves instead of timm's interleaved stride-2 slices. The q/k channel order is folded into the weight of a stock `nn.Linear` qkv and into the RoPE table, and the rotate-half sign into the sin table, so the exported encoder has no stride-2 `Slice` and no `Neg`. A qkv that export does not recognise as a stock `nn.Linear` call (for example one with unmerged LoRA adapters, a forward hook or a replaced `forward`) runs as is and gathers its output at run time instead, with a warning. Monkeypatching `nn.Linear` or other `torch` internals on the class is unsupported: export detects some such patches on a best-effort basis, and a missed one may be left out of the exported graph. Outputs equal the previous export up to fp32 rounding. Reported for Femto and Pico: COCO AP unchanged; 2.6x and 2.2x faster on a Snapdragon NPU (QNN HTP), 1.2-1.6x faster on ONNX Runtime CPU on phone and Mac (no material change on Raspberry Pi 5), up to 2.4x faster on ONNX Runtime's CoreML EP (CPU and GPU units) and unchanged to 4% faster on TensorRT. Atto gains less (1.09x on the Snapdragon NPU). After `export()`, `PECoreEncoder.rope_for_grid` returns its rows in the new channel order. Checkpoints, training, eager inference without `export()` and `export_cpu_onnx()` are unchanged. ([#89](https://github.com/roboflow/rf-detr_plus/pull/89), [#90](https://github.com/roboflow/rf-detr_plus/pull/90))
+- Faster `export()` graphs for `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`. ([#89](https://github.com/roboflow/rf-detr_plus/pull/89), [#90](https://github.com/roboflow/rf-detr_plus/pull/90))
+    - The PE-Core-T encoder attention now applies RoPE to contiguous channel halves instead of timm's interleaved stride-2 slices. The q/k channel order is folded into the weight of a stock `nn.Linear` qkv and into the RoPE table, and the rotate-half sign into the sin table, so the exported encoder has no stride-2 `Slice` and no `Neg`.
+    - A qkv that export does not recognise as a stock `nn.Linear` call (for example one with unmerged LoRA adapters, a forward hook or a replaced `forward`) runs as is and gathers its output at run time instead, with a warning.
+    - Monkeypatching `nn.Linear` or other `torch` internals on the class is unsupported: export detects some such patches on a best-effort basis, and a missed one may be left out of the exported graph.
+    - Outputs equal the previous export up to fp32 rounding.
+    - Reported for Femto and Pico: COCO AP unchanged; 2.6x and 2.2x faster on a Snapdragon NPU (QNN HTP), 1.2-1.6x faster on ONNX Runtime CPU on phone and Mac (no material change on Raspberry Pi 5), up to 2.4x faster on ONNX Runtime's CoreML EP (CPU and GPU units) and unchanged to 4% faster on TensorRT. Atto gains less (1.09x on the Snapdragon NPU).
+    - After `export()`, `PECoreEncoder.rope_for_grid` returns its rows in the new channel order.
+    - Checkpoints, training, eager inference without `export()` and `export_cpu_onnx()` are unchanged.
 
 ### Fixed
 
@@ -20,7 +31,10 @@
 
 ### Added
 
-- `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`: real-time detection models with a Meta Perception Encoder PE-Core-T backbone (`timm` `vit_pe_core_tiny_patch16_384`) and architectures selected by neural architecture search: Atto at 380x380 (one attention window, no decoder layers), Femto at 384x384 (two windows, two decoder layers) and Pico at 560x560 (two windows, three decoder layers). They use the standard `rfdetr` training, inference and export APIs. ([#68](https://github.com/roboflow/rf-detr_plus/pull/68))
+- `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`: real-time detection models with a Meta Perception Encoder PE-Core-T backbone (`timm` `vit_pe_core_tiny_patch16_384`) and architectures selected by neural architecture search. They use the standard `rfdetr` training, inference and export APIs. ([#68](https://github.com/roboflow/rf-detr_plus/pull/68))
+    - Atto at 380x380 (one attention window, no decoder layers).
+    - Femto at 384x384 (two windows, two decoder layers).
+    - Pico at 560x560 (two windows, three decoder layers).
 - `rfdetr_plus.models.pe_core`: the PE-Core-T encoder and backbone, registered with `rfdetr` as `ModelConfig.encoder="pe_core_t"`. ([#68](https://github.com/roboflow/rf-detr_plus/pull/68))
 
 ### Changed
