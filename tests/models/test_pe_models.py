@@ -272,7 +272,7 @@ class TestBackboneLoraExport:
         torch.testing.assert_close(exported, adapted, rtol=0, atol=_LORA_MERGE_ATOL)
 
     @_requires_onnx
-    def test_onnx_artifact_matches_the_adapted_eager_logits(self, lora_atto: RFDETR, tmp_path: Path) -> None:
+    def test_onnx_artifact_matches_adapted_eager_logits(self, lora_atto: RFDETR, tmp_path: Path) -> None:
         """The file the public ONNX export writes keeps the adapters: ONNX Runtime gives the adapted eager logits.
 
         Logits are sorted along the query axis, because fp32 rounding can reorder the selected queries.
@@ -284,7 +284,7 @@ class TestBackboneLoraExport:
 
         np.testing.assert_allclose(np.sort(logits, axis=1), adapted, rtol=0, atol=_LORA_ARTIFACT_ATOL)
 
-    def test_adapters_move_logits_far_beyond_the_artifact_tolerance(self, lora_atto: RFDETR) -> None:
+    def test_adapters_move_logits_far_beyond_artifact_tolerance(self, lora_atto: RFDETR) -> None:
         """Control for the artifact comparison: dropping the adapters moves the logits by over 50x its tolerance."""
         adapted = _eager_sorted_logits(lora_atto)
         with torch.no_grad():

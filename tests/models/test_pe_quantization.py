@@ -35,10 +35,10 @@ _FP32_AP = {"rfdetr-atto": 34.23, "rfdetr-femto": 41.10, "rfdetr-pico": 45.05}
 _FP32_AP_TOLERANCE = 0.2
 
 #: Largest AP the compact INT8 file may lose against the FP32 graph. Dynamic-INT8 AP is sensitive to fp32 rounding: on
-#: unchanged weights the drop ranged from 0.12 to 0.57 AP across CI runs and from -0.01 to 0.61 AP locally, with ONNX
-#: Runtime graph optimisation off or 1e-6 relative input noise, so a bound inside that range fails at random. The bound
-#: limits the total drop: it catches large regressions, such as dropping the per-channel weight scales (15 to 20 AP
-#: lost), and does not reliably catch a recipe change that costs less than 1 AP.
+#: unchanged weights the drop ranged from 0.12 to 0.57 AP across CI runs and from -0.01 to 0.61 AP across local runs
+#: (default settings, ONNX Runtime graph optimisation off, 1e-6 relative input noise), so a bound inside that range
+#: fails at random. The bound limits the total drop: it catches large regressions, such as dropping the per-channel
+#: weight scales (15 to 20 AP lost), and does not reliably catch a recipe change that costs less than 1 AP.
 _MAX_INT8_DROP = 1.0
 
 #: Confidence floor of the scored detections; COCO AP needs the low-confidence tail.
@@ -149,14 +149,14 @@ def scores(
     indirect=True,
 )
 class TestCompactCpuExportAccuracy:
-    def test_fp32_ap_matches_the_reference(self, scores: _Scores) -> None:
+    def test_fp32_ap_matches_reference(self, scores: _Scores) -> None:
         """The plain FP32 ONNX export keeps the AP of the released weights.
 
         The INT8 drop compares two exports of the same code, so only this check sees a change that moves both.
         """
         assert scores.fp32_ap == pytest.approx(_FP32_AP[scores.size], abs=_FP32_AP_TOLERANCE)
 
-    def test_int8_ap_drop_is_within_bound(self, scores: _Scores) -> None:
+    def test_int8_ap_drop_within_bound(self, scores: _Scores) -> None:
         """The compact INT8 file loses at most ``_MAX_INT8_DROP`` AP against the FP32 graph on the same images.
 
         Both files are scored by ONNX Runtime on the same images through the same pre- and post-processing; the bound

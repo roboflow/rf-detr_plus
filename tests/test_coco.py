@@ -39,7 +39,7 @@ def _lose_an_image(images_root: Path) -> None:
     (images_root / _IMAGES[0]).unlink()
 
 
-def test_content_check_accepts_a_matching_copy(coco_copy: tuple[Path, Path]) -> None:
+def test_content_check_accepts_matching_copy(coco_copy: tuple[Path, Path]) -> None:
     _coco.check_coco_val(*coco_copy)
 
 
@@ -85,7 +85,7 @@ def _files(root: Path) -> set[str]:
     return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
 
 
-def test_fetch_publishes_only_the_verified_files(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
+def test_fetch_publishes_only_verified_files(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
 
     _coco.fetch_coco_val(data_dir, _publisher(*coco_copy))
@@ -93,7 +93,7 @@ def test_fetch_publishes_only_the_verified_files(coco_copy: tuple[Path, Path], t
     assert _files(data_dir) == {*(f"val2017/{name}" for name in _IMAGES), "annotations/instances_val2017.json"}
 
 
-def test_fetch_publishes_nothing_when_the_download_differs(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
+def test_fetch_publishes_nothing_on_differing_download(coco_copy: tuple[Path, Path], tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     _truncate_an_image(coco_copy[0])
 
@@ -103,7 +103,7 @@ def test_fetch_publishes_nothing_when_the_download_differs(coco_copy: tuple[Path
     assert not list(data_dir.iterdir())
 
 
-def test_fetch_reuses_a_present_copy_without_downloading(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
+def test_fetch_reuses_present_copy_without_downloading(coco_copy: tuple[Path, Path], mocker: MockerFixture) -> None:
     download = mocker.Mock()
     images_root, annotations = coco_copy
     present = annotations.parent / "annotations"

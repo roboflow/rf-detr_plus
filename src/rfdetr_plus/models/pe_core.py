@@ -140,20 +140,24 @@ def _calls_as_stock_linear(module: nn.Module) -> bool:
     """Whether calling *module* is exactly ``linear(x, module.weight, module.bias)``.
 
     Only then may the export read the weight instead of calling the module. The proof is positive: the type is
-    ``nn.Linear``; ``forward`` is the one in torch's ``linear`` source and the class's call chain is written in torch,
-    which includes the wrappers torch's own tracers install (``torch.export`` swaps ``nn.Module.__call__``), so a patch
-    from elsewhere counts as modified whether it was applied before or after this module was imported; the instance
-    overrides none of them; and no forward or forward pre-hook is registered, on the module or for all modules.
+    ``nn.Linear``; ``forward`` is the one in torch's ``linear`` source; every function a module call dispatches through
+    (``__call__``, ``_call_impl`` and, while ``torch.jit`` traces, ``_slow_forward``) is written in torch, which
+    includes the wrappers torch's own tracers install (``torch.export`` swaps ``nn.Module.__call__``), so a patch from
+    elsewhere counts as modified whether it was applied before or after this module was imported; the instance shadows
+    no method of the class and holds no compiled call; and no forward or forward pre-hook is registered, on the module
+    or for all modules.
     """
     if type(module) is not nn.Linear:
         return False
     torch_source = os.path.dirname(torch.__file__) + os.sep
+    dispatch = (nn.Linear.__call__, nn.Linear._call_impl, nn.Linear._slow_forward)
     stock_class = (
         getattr(nn.Linear.forward, "__qualname__", None) == "Linear.forward"
         and _source_file(nn.Linear.forward) == nn.modules.linear.__file__
-        and all(_source_file(call).startswith(torch_source) for call in (nn.Linear.__call__, nn.Linear._call_impl))
+        and all(_source_file(function).startswith(torch_source) for function in dispatch)
     )
-    stock_instance = not ({"forward", "_call_impl"} & vars(module).keys()) and module._compiled_call_impl is None
+    shadows = any(callable(getattr(nn.Linear, name, None)) for name in vars(module))
+    stock_instance = not shadows and module._compiled_call_impl is None
     registry = nn.modules.module
     hooked = (
         module._forward_hooks
