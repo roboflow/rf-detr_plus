@@ -28,15 +28,14 @@ from rfdetr.detr import RFDETR
 from rfdetr.export._backend import _switch_to_export_mode
 from rfdetr.export.prepare import prepare_export_graph
 from rfdetr.models import build_model
-from rfdetr.utilities.imports import _IS_PEFT_INSTALLED
 from rfdetr.utilities.tensors import NestedTensor
 from timm.layers import resample_abs_pos_embed
 
 from rfdetr_plus import RFDETRAtto, RFDETRFemto, RFDETRPico
 from rfdetr_plus.models import RFDETRAttoConfig, RFDETRFemtoConfig, RFDETRPicoConfig
-from tests._markers import _requires_onnx
+from tests._markers import _requires_onnx, _requires_peft
+from tests.models.helpers import onnx_constants, perturb_lora_b, strided_slices
 
-_requires_peft = pytest.mark.skipif(not _IS_PEFT_INSTALLED, reason="peft not installed")
 _POS_EMBED_KEY = "backbone.0.encoder.model.pos_embed"
 _MODELS = {
     "atto": (RFDETRAtto, RFDETRAttoConfig),
@@ -216,6 +215,61 @@ def test_backbone_lora_adapts_the_pe_attention(fake_checkpoints: dict[str, Path]
     assert all(p.grad is not None for name, p in network.named_parameters() if name in set(encoder_trainable))
 
 
+#: Feature tolerance between the export graph's merged encoder and the adapted eager one. Merging the DoRA adapters
+#: moves Atto's encoder features by about 1e-6; the adapters themselves move them by about 0.05 (both measured).
+_LORA_MERGE_ATOL = 1e-4
+
+
+@pytest.fixture
+def lora_atto(fake_checkpoints: dict[str, Path]) -> RFDETR:
+    """Atto with ``backbone_lora=True`` DoRA adapters holding nonzero weights, in eval mode."""
+    model = _load("atto", fake_checkpoints["atto"], backbone_lora=True)
+    perturb_lora_b(model.model.model.backbone[0].encoder)
+    model.model.model.eval()
+    return model
+
+
+@_requires_peft
+class TestBackboneLoraExport:
+    """The export graph of a ``backbone_lora=True`` detector keeps what the adapters add to the encoder."""
+
+    def test_export_encoder_matches_the_adapted_eager_encoder(self, lora_atto: RFDETR) -> None:
+        """The export graph's encoder, adapters merged and half RoPE layout on, gives the adapted eager features.
+
+        rfdetr bakes the export shape while the adapters still wrap qkv and merges them only when it switches the graph
+        to export mode. Encoder features are compared rather than detections: fp32 rounding can reorder the selected
+        queries. ``_prepared_export_graph`` replicates how ``RFDETR.export`` composes those two steps, so a reorder
+        inside them is caught but a change in how ``RFDETR.export`` composes them is not.
+        """
+        resolution = lora_atto.model_config.resolution
+        graph = _prepared_export_graph(lora_atto, (resolution, resolution))
+        exported_encoder = graph.model.backbone[0].encoder
+
+        with torch.no_grad():
+            adapted = lora_atto.model.model.backbone[0].encoder(graph.input_tensors)
+            exported = exported_encoder(graph.input_tensors)
+
+        assert all(block.attn.half_rope_rows is not None for block in exported_encoder.model.blocks)
+        torch.testing.assert_close(exported, adapted, rtol=0, atol=_LORA_MERGE_ATOL)
+
+    def test_adapters_move_features_far_beyond_the_merge_tolerance(self, lora_atto: RFDETR) -> None:
+        """The adapters change every encoder feature map by over 100x the export comparison's tolerance.
+
+        Control for ``test_export_encoder_matches_the_adapted_eager_encoder``: adapters too weak to move the features
+        past that tolerance would let it pass even if the export graph dropped them.
+        """
+        encoder = lora_atto.model.model.backbone[0].encoder
+        resolution = lora_atto.model_config.resolution
+        images = torch.randn(1, 3, resolution, resolution)
+
+        with torch.no_grad():
+            adapted = encoder(images)
+            with encoder.disable_adapter():
+                plain = encoder(images)
+
+        assert min(float((a - p).abs().max()) for a, p in zip(adapted, plain)) > 100 * _LORA_MERGE_ATOL
+
+
 @pytest.mark.parametrize(
     ("compile_", "dtype"),
     [
@@ -362,6 +416,30 @@ class TestCpuOnnxExport:
 
         correlation = np.corrcoef(fp32_logits.ravel(), compact_logits.ravel())[0, 1]
         assert correlation > _MIN_LOGIT_CORRELATION
+
+
+@_requires_onnx
+@pytest.mark.parametrize("cpu_export", _CPU_CASES, indirect=True)
+class TestFp32OnnxExportGraph:
+    """The public FP32 ONNX export of a detector, read from the export each ``cpu_export`` case already holds."""
+
+    def test_encoder_has_no_strided_slices_or_neg(self, cpu_export: _CpuExport) -> None:
+        """The detector's encoder applies RoPE to contiguous halves: no stride-2 Slice and no Neg.
+
+        Stride-2 slices are slow on Qualcomm HTP, ONNX Runtime CPU and CoreML, and ONNX Runtime's CoreML EP does not
+        support Neg and splits the graph on it. The check covers the whole detector export, not only a bare encoder, and
+        is scoped to encoder nodes: the decoder's operators are not part of this layout.
+        """
+        import onnx  # local: the package is optional
+
+        graph = onnx.load(cpu_export.fp32_path).graph
+        encoder_nodes = [node for node in graph.node if "/encoder/" in node.name]
+
+        strided = strided_slices(encoder_nodes, onnx_constants(graph))
+
+        assert encoder_nodes
+        assert not strided
+        assert not [node.name for node in encoder_nodes if node.op_type == "Neg"]
 
 
 @_requires_onnx

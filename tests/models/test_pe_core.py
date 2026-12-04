@@ -11,11 +11,13 @@ All encoders here are built from timm's architecture without pretrained weights,
 import copy
 import io
 from argparse import Namespace
+from collections.abc import Callable
 
 import pytest
 import torch
 from rfdetr.models.backbone import build_backbone
 from timm.layers import resample_abs_pos_embed
+from timm.layers.attention import AttentionRope
 
 from rfdetr_plus.models.pe_core import (
     _CPU_EXPORT,
@@ -28,9 +30,12 @@ from rfdetr_plus.models.pe_core import (
     get_pe_weight_decay_rate,
     undo_windowing,
 )
-from tests._markers import _requires_onnx
+from tests._markers import _requires_onnx, _requires_peft
+from tests.models.helpers import constant_gathers, onnx_constants, perturb_lora_b, strided_slices
 
 _OUT_FEATURE_INDEXES = [2, 5, 8, 11]
+#: Absolute tolerance ``torch.testing.assert_close`` applies to float32, and so ``_assert_export_matches_eager``.
+_FP32_ATOL = 1e-5
 #: Keyword arguments of ``PECoreBackbone._build_encoder`` for a small valid encoder.
 _BUILD_KWARGS = {
     "out_feature_indexes": _OUT_FEATURE_INDEXES,
@@ -43,6 +48,17 @@ _BUILD_KWARGS = {
     "drop_path": 0.0,
     "window_block_indexes": None,
 }
+
+
+def _assert_export_matches_eager(eager: list[torch.Tensor], exported: list[torch.Tensor]) -> None:
+    """Export features equal eager ones up to fp32 rounding.
+
+    The export graph permutes q/k channels into the half RoPE layout, which changes the summation order of the
+    attention logits but not their value, so bit equality is not expected.
+    """
+    assert len(eager) == len(exported)
+    for expected, actual in zip(eager, exported):
+        torch.testing.assert_close(actual, expected)
 
 
 def _encoder(
@@ -58,6 +74,46 @@ def _encoder(
         load_pretrained_weights=False,
         **kwargs,
     )
+
+
+def _add_dora_adapters(encoder: PECoreEncoder) -> PECoreEncoder:
+    """Wrap every qkv projection in a DoRA adapter with nonzero weights, as ``backbone_lora`` does before merging."""
+    from peft import LoraConfig, inject_adapter_in_model  # local: the package is optional
+
+    inject_adapter_in_model(LoraConfig(r=16, lora_alpha=16, use_dora=True, target_modules=["qkv"]), encoder)
+    perturb_lora_b(encoder)
+    return encoder.eval()
+
+
+class _SubclassedAttention(AttentionRope):
+    """timm's RoPE attention under another type, which the export attention does not claim to reproduce."""
+
+
+def _subclass_the_first_attention(encoder: PECoreEncoder) -> None:
+    encoder.model.blocks[0].attn.__class__ = _SubclassedAttention
+
+
+def _rotate_half_in_the_first_block(encoder: PECoreEncoder) -> None:
+    encoder.model.blocks[0].attn.rotate_half = True
+
+
+def _random_affine_layer_norm(dim: int) -> torch.nn.LayerNorm:
+    """A LayerNorm with random weight and bias: the default affine commutes with a channel permutation."""
+    norm = torch.nn.LayerNorm(dim)
+    with torch.no_grad():
+        norm.weight.normal_()
+        norm.bias.normal_()
+    return norm
+
+
+def _q_norm_in_the_first_block(encoder: PECoreEncoder) -> None:
+    attn = encoder.model.blocks[0].attn
+    attn.q_norm = _random_affine_layer_norm(attn.head_dim)
+
+
+def _k_norm_in_the_first_block(encoder: PECoreEncoder) -> None:
+    attn = encoder.model.blocks[0].attn
+    attn.k_norm = _random_affine_layer_norm(attn.head_dim)
 
 
 class TestWindowing:
@@ -217,7 +273,7 @@ class TestPECoreEncoder:
         with torch.no_grad():
             exported = encoder(images)
 
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     def test_export_bakes_a_different_shape(self) -> None:
         """``export()`` bakes pos_embed and RoPE for ``shape`` so tracing never resamples at runtime."""
@@ -233,7 +289,7 @@ class TestPECoreEncoder:
 
         assert tuple(encoder.model.patch_embed.grid_size) == (12, 12)
         assert tuple(encoder.model.pos_embed.shape) == (1, 1 + 12 * 12, 192)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
 
     def test_export_bakes_a_non_square_shape(self) -> None:
         """A non-square export shape must trace without runtime resampling, and match eager at that shape."""
@@ -248,7 +304,25 @@ class TestPECoreEncoder:
             exported = traced(images)
 
         assert "upsample_bicubic2d" not in str(traced.inlined_graph)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
+
+    def test_export_matches_eager_off_the_baked_grid(self) -> None:
+        """An encoder exported at 160x160 and run at 160x240 matches the eager encoder at 160x240.
+
+        Off the baked grid the forward resamples pos_embed and builds uncached RoPE rows, which must take the half RoPE
+        layout too, so they line up with the re-ordered q and k channels of every block.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        images = torch.randn(1, 3, 160, 240)
+        with torch.no_grad():
+            eager = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        assert all(block.attn.half_rope_rows is not None for block in encoder.model.blocks)
+        _assert_export_matches_eager(eager, exported)
 
     @pytest.mark.parametrize("num_windows", [1, 2])
     def test_export_attention_changes_only_the_exported_copy(self, num_windows: int) -> None:
@@ -265,7 +339,44 @@ class TestPECoreEncoder:
 
         assert all("forward" not in block.attn.__dict__ for block in encoder.model.blocks)
         assert all(block.attn.forward.__func__ is _export_attention_forward for block in exported_copy.model.blocks)
-        assert all(torch.equal(a, b) for a, b in zip(eager, exported))
+        _assert_export_matches_eager(eager, exported)
+
+    @_requires_peft
+    def test_export_keeps_unmerged_lora_adapters(self) -> None:
+        """An exported encoder whose qkv still carries unmerged DoRA adapters matches the adapted eager encoder.
+
+        rfdetr bakes the export shape (``set_export_shape``, hence ``export()``) while ``backbone_lora`` adapters still
+        wrap qkv, and merges them only afterwards. The half RoPE layout must therefore run the wrapper rather than read
+        its base weight, which would drop the adapter terms from every export forward before the merge.
+        """
+        encoder = _add_dora_adapters(_encoder(patch_size=20, num_windows=2, grid=8))
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            adapted = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        assert all(block.attn.half_rope_rows is not None for block in encoder.model.blocks)
+        _assert_export_matches_eager(adapted, exported)
+
+    @_requires_peft
+    def test_lora_adapters_move_features_far_beyond_the_export_tolerance(self) -> None:
+        """The adapters of the unmerged-adapter export test change every feature map by over 1000x its tolerance.
+
+        Control for ``test_export_keeps_unmerged_lora_adapters``: adapters too weak to move the features past the
+        export-vs-eager tolerance would let that test pass even with the adapter terms dropped.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            plain = encoder(images)
+
+        with torch.no_grad():
+            adapted = _add_dora_adapters(encoder)(images)
+
+        assert min(float((a - p).abs().max()) for a, p in zip(adapted, plain)) > 1000 * _FP32_ATOL
 
     @_requires_onnx
     @pytest.mark.parametrize("num_windows", [1, 2])
@@ -317,6 +428,38 @@ class TestPECoreEncoder:
         ]
         assert not empty
 
+    def test_export_keeps_the_state_dict(self) -> None:
+        """The half RoPE layout lives in export-only constants; parameters and buffers are untouched."""
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        before = {name: tensor.clone() for name, tensor in encoder.state_dict().items()}
+
+        encoder.export()
+
+        after = encoder.state_dict()
+        assert after.keys() == before.keys()
+        assert all(torch.equal(after[name], tensor) for name, tensor in before.items())
+
+    @_requires_onnx
+    def test_export_graph_has_no_strided_slices_neg_or_constant_gathers(self) -> None:
+        """RoPE exports as contiguous halves, with the half-layout channel order folded into constants.
+
+        The graph has no stride-2 Slice (slow on Qualcomm HTP, ONNX Runtime CPU and CoreML), no Neg (unsupported by
+        ONNX Runtime's CoreML EP, which splits the graph on it) and no gather over a constant, such as a row gather of
+        the qkv weight left for every run. Gathers over ``Shape`` outputs are shape arithmetic and may stay.
+        """
+        import onnx  # local: the package is optional
+
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        encoder.export()
+        buffer = io.BytesIO()
+        torch.onnx.export(encoder, (torch.randn(1, 3, 160, 160),), buffer, opset_version=17, dynamo=False)
+
+        graph = onnx.load_from_string(buffer.getvalue()).graph
+        constants = onnx_constants(graph)
+        assert not strided_slices(graph.node, constants)
+        assert not [node for node in graph.node if node.op_type == "Neg"]
+        assert not constant_gathers(graph.node, constants)
+
     def test_repeated_export_shapes_match_a_single_bake(self) -> None:
         """Baking 200x200 and then 240x240 gives the pos_embed of a single 240x240 bake.
 
@@ -347,15 +490,25 @@ class TestPECoreEncoder:
         assert torch.equal(encoder.model.pos_embed.detach(), original)
 
     def test_export_follows_a_changed_shape(self) -> None:
-        """``export()`` on an already-baked encoder re-bakes when ``shape`` changed instead of keeping the old bake."""
-        encoder = _encoder(patch_size=20, num_windows=2, grid=8)
-        encoder.export()
+        """An already-baked encoder re-bakes for a changed shape, not keeping the old bake, and matches eager there.
 
-        encoder.shape = (240, 240)
+        Exporting twice at the build shape and then at 240x240 must leave the bake, cached RoPE and half RoPE layout of
+        the new shape: the features equal the eager encoder's at 240x240, taken before any export.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        images = torch.randn(1, 3, 240, 240)
+        with torch.no_grad():
+            eager = encoder(images)
+
         encoder.export()
+        encoder.export()
+        encoder.set_export_shape((240, 240))
+        with torch.no_grad():
+            exported = encoder(images)
 
         assert tuple(encoder.model.patch_embed.grid_size) == (12, 12)
         assert tuple(encoder.model.pos_embed.shape) == (1, 1 + 12 * 12, 192)
+        _assert_export_matches_eager(eager, exported)
 
     def test_pristine_position_embedding_stays_out_of_the_state_dict(self) -> None:
         """The re-bake snapshot is neither a parameter nor a buffer, so checkpoints and optimizers never see it."""
@@ -495,6 +648,37 @@ class TestPECoreEncoder:
         assert "forward" not in encoder.model.blocks[0].attn.__dict__
         assert all("forward" in block.attn.__dict__ for block in encoder.model.blocks[1:])
         assert "1 of 12" in caplog.text
+
+    @pytest.mark.parametrize(
+        "disable_half_layout",
+        [
+            pytest.param(_subclass_the_first_attention, id="unsupported-block"),
+            pytest.param(_rotate_half_in_the_first_block, id="rotate-half"),
+            pytest.param(_q_norm_in_the_first_block, id="q-norm"),
+            pytest.param(_k_norm_in_the_first_block, id="k-norm"),
+        ],
+    )
+    def test_export_without_the_half_rope_layout_matches_eager(
+        self, disable_half_layout: Callable[[PECoreEncoder], None]
+    ) -> None:
+        """A block the half RoPE layout cannot serve keeps every block interleaved, and the export still matches eager.
+
+        Each case breaks one condition of the layout's gate in the first block only: a block left on timm's forward
+        would rotate against a re-ordered table, a ``rotate_half`` block already uses another layout, and a per-channel
+        q/k norm would see permuted channels. Every case breaks parity when the half layout is forced on regardless.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        disable_half_layout(encoder)
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            eager = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        assert all(block.attn.half_rope_rows is None for block in encoder.model.blocks)
+        _assert_export_matches_eager(eager, exported)
 
     def test_malformed_pos_embed_checkpoint_is_not_resampled(self) -> None:
         """A pos_embed whose patch count is not a square grid is passed through and fails as a plain size mismatch."""
