@@ -234,10 +234,10 @@ GitHub Actions workflows in `.github/workflows/`:
 
 ## Additional Resources
 
-- **RF-DETR+ Repository:** https://github.com/roboflow/rf-detr-plus
+- **RF-DETR+ Repository:** https://github.com/roboflow/rf-detr_plus
 - **Base RF-DETR Repository:** https://github.com/roboflow/rf-detr
 - **Base RF-DETR Documentation:** https://rfdetr.roboflow.com
-- **Issues:** https://github.com/roboflow/rf-detr-plus/issues
+- **Issues:** https://github.com/roboflow/rf-detr_plus/issues
 - **Discord:** https://discord.gg/GbfgXGJ8Bk
 - **Contributing:** [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)
 - **Copilot Instructions:** [.github/copilot-instructions.md](.github/copilot-instructions.md)

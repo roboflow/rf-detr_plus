@@ -7,9 +7,9 @@
 
 Each test exports a pretrained detector twice, as a plain FP32 ONNX graph and as the compact dynamic-INT8 graph of
 ``export_cpu_onnx``, scores both with ONNX Runtime on the same COCO val2017 images through the same pre- and
-post-processing, and bounds the AP the INT8 file loses. The tests download COCO val2017 and the pretrained weights and
-run several minutes of CPU inference, so they carry the ``quantization`` marker and run in their own CI workflow
-(``ci-tests-quantization.yml``) rather than with the unit tests.
+post-processing, holds the FP32 AP to a pinned reference and bounds the AP the INT8 file loses. The tests download COCO
+val2017 and the pretrained weights and run several minutes of CPU inference, so they carry the ``quantization`` marker
+and run in their own CI workflow (``ci-tests-quantization.yml``) rather than with the unit tests.
 """
 
 from __future__ import annotations
@@ -17,17 +17,28 @@ from __future__ import annotations
 import contextlib
 import io
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pytest
-from rfdetr.detr import RFDETR
 
 from rfdetr_plus import RFDETRAtto, RFDETRFemto, RFDETRPico
 from tests._markers import _requires_onnx
 
-#: First val2017 images (sorted by id) scored by every test; large enough that the INT8 minus FP32 difference is stable
-#: to a few hundredths of an AP, small enough for a CPU runner.
+#: First val2017 images (sorted by id) scored by every test, small enough for a CPU runner.
 _NUM_IMAGES = 500
+
+#: AP of each size's FP32 ONNX export on those images.
+_FP32_AP = {"rfdetr-atto": 34.23, "rfdetr-femto": 41.10, "rfdetr-pico": 45.05}
+
+#: Largest shift of the FP32 AP from its reference. FP32 AP moved by at most 0.02 across CI runs and 1e-6 input noise.
+_FP32_AP_TOLERANCE = 0.2
+
+#: Largest AP the compact INT8 file may lose against the FP32 graph. Dynamic-INT8 AP is sensitive to fp32 rounding: on
+#: unchanged weights the drop ranged from -0.01 to 0.61 AP across CI runs, ONNX Runtime graph-optimisation levels and
+#: 1e-6 relative input noise, so a bound inside that range fails at random. The bound catches large regressions, such as
+#: dropping the per-channel weight scales (15 to 20 AP lost); recipe changes worth less than about 1 AP pass unnoticed.
+_MAX_INT8_DROP = 1.0
 
 #: Confidence floor of the scored detections; COCO AP needs the low-confidence tail.
 _SCORE_THRESHOLD = 0.001
@@ -103,36 +114,53 @@ def _average_precision(model_path: Path, images_root: Path, annotations_path: Pa
     return float(evaluator.stats[0]) * 100
 
 
+class _Scores(NamedTuple):
+    size: str
+    fp32_ap: float
+    int8_ap: float
+
+
+@pytest.fixture(scope="module")
+def scores(
+    request: pytest.FixtureRequest, download_coco_val: tuple[Path, Path], tmp_path_factory: pytest.TempPathFactory
+) -> _Scores:
+    """FP32 and compact INT8 AP of one pretrained detector, scored once and shared by the tests of that size."""
+    images_root, annotations_path = download_coco_val
+    detector = request.param()
+    root = tmp_path_factory.mktemp(detector.size)
+    reference = detector.export(output_dir=root / "fp32", format="onnx", verbose=False)
+    compact = detector.export_cpu_onnx(root / "int8")
+    fp32_ap = _average_precision(reference, images_root, annotations_path)
+    int8_ap = _average_precision(compact, images_root, annotations_path)
+    print(f"{detector.size}: FP32 AP {fp32_ap:.2f}, compact INT8 AP {int8_ap:.2f}, drop {fp32_ap - int8_ap:.2f}")
+    return _Scores(detector.size, fp32_ap, int8_ap)
+
+
 @_requires_onnx
 @pytest.mark.quantization
+@pytest.mark.parametrize(
+    "scores",
+    [
+        pytest.param(RFDETRAtto, id="atto"),
+        pytest.param(RFDETRFemto, id="femto"),
+        pytest.param(RFDETRPico, id="pico"),
+    ],
+    indirect=True,
+)
 class TestCompactCpuExportAccuracy:
-    # Bounds sit above the drops measured on these 500 images (Atto 0.02, Femto 0.05, Pico 0.46 AP) with room for
-    # numerical differences between ONNX Runtime builds; the static TensorRT INT8 recipe, by contrast, loses 7 to 9 AP.
-    @pytest.mark.parametrize(
-        ("model_class", "max_drop"),
-        [
-            pytest.param(RFDETRAtto, 0.5, id="atto"),
-            pytest.param(RFDETRFemto, 0.5, id="femto"),
-            pytest.param(RFDETRPico, 1.0, id="pico"),
-        ],
-    )
-    def test_int8_ap_drop_is_within_bound(
-        self, download_coco_val: tuple[Path, Path], tmp_path: Path, model_class: type[RFDETR], max_drop: float
-    ) -> None:
-        """The compact INT8 file loses at most ``max_drop`` AP against the FP32 graph on the same images.
+    def test_fp32_ap_matches_the_reference(self, scores: _Scores) -> None:
+        """The plain FP32 ONNX export keeps the AP of the released weights.
 
-        A pretrained detector is exported as plain FP32 ONNX and as the compact dynamic-INT8 graph, both scored by
-        ONNX Runtime on the first val2017 images. The drop, not the absolute AP, is bounded, so the subset and the
-        pre- and post-processing cancel out. A recipe change that quantizes a sensitive projection (the PE-Core-T
-        ``fc2`` inputs are the known one) shows up here as a drop of several AP.
+        The INT8 drop compares two exports of the same code, so only this check sees a change that moves both.
         """
-        images_root, annotations_path = download_coco_val
-        detector = model_class()
-        reference = detector.export(output_dir=tmp_path / "fp32", format="onnx", verbose=False)
-        compact = detector.export_cpu_onnx(tmp_path / "int8")
+        assert scores.fp32_ap == pytest.approx(_FP32_AP[scores.size], abs=_FP32_AP_TOLERANCE)
 
-        fp32_ap = _average_precision(reference, images_root, annotations_path)
-        int8_ap = _average_precision(compact, images_root, annotations_path)
+    def test_int8_ap_drop_is_within_bound(self, scores: _Scores) -> None:
+        """The compact INT8 file loses at most ``_MAX_INT8_DROP`` AP against the FP32 graph on the same images.
 
-        print(f"{detector.size}: FP32 AP {fp32_ap:.2f}, compact INT8 AP {int8_ap:.2f}, drop {fp32_ap - int8_ap:.2f}")
-        assert fp32_ap - int8_ap <= max_drop, f"INT8 lost {fp32_ap - int8_ap:.2f} AP (FP32 {fp32_ap:.2f})"
+        Both files are scored by ONNX Runtime through the same pre- and post-processing, so the image subset cancels
+        out of the difference.
+        """
+        drop = scores.fp32_ap - scores.int8_ap
+
+        assert drop <= _MAX_INT8_DROP, f"INT8 lost {drop:.2f} AP (FP32 {scores.fp32_ap:.2f})"

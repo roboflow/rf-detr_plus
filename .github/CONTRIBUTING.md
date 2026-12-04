@@ -302,7 +302,7 @@ Our continuous integration tests run on:
 
 - **Operating Systems:** Ubuntu, Windows, macOS
 - **Python Versions:** 3.10, 3.11, 3.12, 3.13
-- **CPU Workflow:** `pytest -m "not gpu and not quantization"` - Runs on all OS/Python combinations
+- **CPU Workflow:** `pytest -m "not gpu and not quantization"` - Ubuntu on Python 3.10-3.13 (plus the lowest supported `timm` on 3.12), Windows and macOS on 3.10 and 3.13
 - **GPU Workflow:** `pytest -m gpu` - Runs separately on GPU infrastructure
 - **Quantization Workflow:** `pytest -m quantization` - Accuracy drop of the quantized exports on COCO val2017; runs separately on one CPU runner
 

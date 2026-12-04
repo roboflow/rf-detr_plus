@@ -47,7 +47,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ../data
-          key: coco-val2017-v1
+          key: coco-val2017-v2
+
+      # Dynamic-INT8 AP is sensitive to fp32 rounding, which can differ between CPUs; the runner label does not fix one.
+      - name: 🔎 Record the runner CPU
+        run: lscpu
 
       - name: 🧪 Run the Quantization Tests
         run: pytest tests/ -m quantization -s

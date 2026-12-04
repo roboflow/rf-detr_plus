@@ -220,6 +220,25 @@ def test_backbone_lora_adapts_the_pe_attention(fake_checkpoints: dict[str, Path]
 _LORA_MERGE_ATOL = 1e-4
 
 
+#: Logit tolerance between a ``backbone_lora=True`` detector's ONNX file in ONNX Runtime and the adapted eager one.
+#: They differ by about 1e-5; dropping the adapters moves the logits by about 0.016 (both measured).
+_LORA_ARTIFACT_ATOL = 1e-4
+
+
+def _seeded_image(shape: tuple[int, ...] | list[int]) -> np.ndarray:
+    """The random input image shared by the eager and ONNX Runtime comparisons."""
+    return np.random.default_rng(42).normal(size=shape).astype(np.float32)
+
+
+def _eager_sorted_logits(model: RFDETR) -> np.ndarray:
+    """Logits of the eager network on the seeded image, sorted along the query axis."""
+    resolution = model.model_config.resolution
+    image = torch.from_numpy(_seeded_image((1, 3, resolution, resolution)))
+    with torch.no_grad():
+        outputs = model.model.model(NestedTensor(image, torch.zeros(1, resolution, resolution, dtype=torch.bool)))
+    return np.sort(outputs["pred_logits"].numpy(), axis=1)
+
+
 @pytest.fixture
 def lora_atto(fake_checkpoints: dict[str, Path]) -> RFDETR:
     """Atto with ``backbone_lora=True`` DoRA adapters holding nonzero weights, in eval mode."""
@@ -251,6 +270,31 @@ class TestBackboneLoraExport:
 
         assert all(block.attn.half_rope_rows is not None for block in exported_encoder.model.blocks)
         torch.testing.assert_close(exported, adapted, rtol=0, atol=_LORA_MERGE_ATOL)
+
+    @_requires_onnx
+    def test_onnx_artifact_matches_the_adapted_eager_logits(self, lora_atto: RFDETR, tmp_path: Path) -> None:
+        """The file the public ONNX export writes keeps the adapters: ONNX Runtime gives the adapted eager logits.
+
+        Logits are sorted along the query axis, because fp32 rounding can reorder the selected queries.
+        """
+        adapted = _eager_sorted_logits(lora_atto)
+
+        path = Path(lora_atto.export(format="onnx", output_dir=str(tmp_path), verbose=False))
+        _, logits = _run_onnx(path)
+
+        np.testing.assert_allclose(np.sort(logits, axis=1), adapted, rtol=0, atol=_LORA_ARTIFACT_ATOL)
+
+    def test_adapters_move_logits_far_beyond_the_artifact_tolerance(self, lora_atto: RFDETR) -> None:
+        """Control for the artifact comparison: dropping the adapters moves the logits by over 50x its tolerance."""
+        adapted = _eager_sorted_logits(lora_atto)
+        with torch.no_grad():
+            for name, param in lora_atto.model.model.backbone[0].encoder.named_parameters():
+                if "lora_B" in name:
+                    param.zero_()
+
+        plain = _eager_sorted_logits(lora_atto)
+
+        assert np.abs(adapted - plain).max() > 50 * _LORA_ARTIFACT_ATOL
 
     def test_adapters_move_features_far_beyond_the_merge_tolerance(self, lora_atto: RFDETR) -> None:
         """The adapters change every encoder feature map by over 100x the export comparison's tolerance.
@@ -352,7 +396,7 @@ def _run_onnx(path: Path) -> tuple[np.ndarray, np.ndarray]:
     options.intra_op_num_threads = 2
     session = onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
     input_info = session.get_inputs()[0]
-    image = np.random.default_rng(42).normal(size=input_info.shape).astype(np.float32)
+    image = _seeded_image(input_info.shape)
     boxes, logits = session.run(["dets", "labels"], {input_info.name: image})
     return boxes, logits
 

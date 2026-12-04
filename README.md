@@ -1,6 +1,6 @@
 # RF-DETR+: Platform Detection Models for RF-DETR
 
-[![version](https://badge.fury.io/py/rfdetr-plus.svg)](https://badge.fury.io/py/rfdetr-plus) [![downloads](https://img.shields.io/pypi/dm/rfdetr-plus)](https://pypistats.org/packages/rfdetr-plus) [![python-version](https://img.shields.io/pypi/pyversions/rfdetr-plus)](https://badge.fury.io/py/rfdetr-plus) [![license](https://img.shields.io/badge/license-PML--1.0-blue)](https://github.com/roboflow/rf-detr-plus/blob/main/LICENSE)
+[![version](https://badge.fury.io/py/rfdetr-plus.svg)](https://badge.fury.io/py/rfdetr-plus) [![downloads](https://img.shields.io/pypi/dm/rfdetr-plus)](https://pypistats.org/packages/rfdetr-plus) [![python-version](https://img.shields.io/pypi/pyversions/rfdetr-plus)](https://badge.fury.io/py/rfdetr-plus) [![license](https://img.shields.io/badge/license-PML--1.0-blue)](https://github.com/roboflow/rf-detr_plus/blob/main/LICENSE)
 
 [![discord](https://img.shields.io/discord/1159501506232451173?logo=discord&label=discord&labelColor=fff&color=5865f2&link=https%3A%2F%2Fdiscord.gg%2FGbfgXGJ8Bk)](https://discord.gg/GbfgXGJ8Bk) [![Papers with Code leaderboard](https://paperswithcode.co/api/v1/papers/2511.09554/leaderboard-badge.svg?eval=821&live=1)](https://paperswithcode.co/api/v1/papers/2511.09554/leaderboard-badge-link?eval=821)
 
@@ -22,7 +22,7 @@ pip install rfdetr-plus
 <br>
 
 ```bash
-pip install git+https://github.com/roboflow/rf-detr-plus.git
+pip install git+https://github.com/roboflow/rf-detr_plus.git
 ```
 
 </details>
@@ -81,6 +81,8 @@ from rfdetr_plus import RFDETRXLarge
 model = RFDETRXLarge(accept_platform_model_license=True)
 model.train(dataset_dir="path/to/dataset", epochs=50, lr=1e-4)
 ```
+
+From `1.3.1`, `model.export()` graphs of Atto, Femto and Pico apply RoPE to contiguous channel halves, which several runtimes run faster. Re-export ONNX files made with earlier versions to get it.
 
 ### Export Atto, Femto or Pico for CPU
 
@@ -143,7 +145,7 @@ If you find our work helpful for your research, please consider citing the follo
 
 ## Contribute
 
-We welcome and appreciate all contributions! If you notice any issues or bugs, have questions, or would like to suggest new features, please [open an issue](https://github.com/roboflow/rf-detr-plus/issues/new) or pull request. By sharing your ideas and improvements, you help make RF-DETR better for everyone.
+We welcome and appreciate all contributions! If you notice any issues or bugs, have questions, or would like to suggest new features, please [open an issue](https://github.com/roboflow/rf-detr_plus/issues/new) or pull request. By sharing your ideas and improvements, you help make RF-DETR better for everyone.
 
 <p align="center">
     <a href="https://youtube.com/roboflow"><img src="https://media.roboflow.com/notebooks/template/icons/purple/youtube.png?ik-sdk-version=javascript-1.4.3&updatedAt=1672949634652" width="3%"/></a>

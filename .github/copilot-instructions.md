@@ -122,11 +122,11 @@ Before submitting changes:
 
 ## Resources
 
-- **RF-DETR+ Repo:** https://github.com/roboflow/rf-detr-plus
+- **RF-DETR+ Repo:** https://github.com/roboflow/rf-detr_plus
 - **Base RF-DETR Docs:** https://rfdetr.roboflow.com
 - **Contributing:** `CONTRIBUTING.md`
 - **Config:** `pyproject.toml`, `.pre-commit-config.yaml`
-- **Issues:** https://github.com/roboflow/rf-detr-plus/issues
+- **Issues:** https://github.com/roboflow/rf-detr_plus/issues
 
 ## Maintaining Agentic Documentation
 

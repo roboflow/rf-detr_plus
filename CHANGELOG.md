@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.1 — 2026-12-04
 
 ### Changed
 
-- Faster `export()` graphs for `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`: the PE-Core-T attention now applies RoPE to contiguous channel halves instead of timm's interleaved stride-2 slices. The q/k channel order is folded into the qkv weight and the RoPE table, and the rotate-half sign into the sin table, so the graph has no stride-2 `Slice` and no `Neg`. Outputs equal the previous export up to fp32 rounding (COCO AP unchanged). Femto runs 2.6x faster and Pico 2.2x faster on a Snapdragon NPU (QNN HTP), 1.2-1.6x faster on ONNX Runtime CPU on phone and Mac (no material change on Raspberry Pi 5) and up to 2.4x faster on ONNX Runtime's CoreML EP; TensorRT is unchanged to 4% faster. Checkpoints, training, eager inference and `export_cpu_onnx()` are unchanged. ([#89](https://github.com/roboflow/rf-detr_plus/pull/89))
+- Faster `export()` graphs for `RFDETRAtto`, `RFDETRFemto` and `RFDETRPico`: the PE-Core-T encoder attention now applies RoPE to contiguous channel halves instead of timm's interleaved stride-2 slices. The q/k channel order is folded into the qkv weight and the RoPE table, and the rotate-half sign into the sin table, so the exported encoder has no stride-2 `Slice` and no `Neg`. Outputs equal the previous export up to fp32 rounding. Reported for Femto and Pico: COCO AP unchanged; 2.6x and 2.2x faster on a Snapdragon NPU (QNN HTP), 1.2-1.6x faster on ONNX Runtime CPU on phone and Mac (no material change on Raspberry Pi 5), up to 2.4x faster on ONNX Runtime's CoreML EP (CPU and GPU units) and unchanged to 4% faster on TensorRT. Atto gains less (1.09x on the Snapdragon NPU). After `export()`, `PECoreEncoder.rope_for_grid` returns its rows in the new channel order. Checkpoints, training, eager inference without `export()` and `export_cpu_onnx()` are unchanged. ([#89](https://github.com/roboflow/rf-detr_plus/pull/89))
 
 ## 1.3.0 — 2026-11-18
 

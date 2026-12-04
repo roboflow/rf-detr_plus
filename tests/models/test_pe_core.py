@@ -85,6 +85,14 @@ def _add_dora_adapters(encoder: PECoreEncoder) -> PECoreEncoder:
     return encoder.eval()
 
 
+def _register_output_doubling_hook(module: torch.nn.Module) -> None:
+    module.register_forward_hook(lambda _module, _inputs, output: output * 2)
+
+
+def _register_input_doubling_pre_hook(module: torch.nn.Module) -> None:
+    module.register_forward_pre_hook(lambda _module, inputs: (inputs[0] * 2,))
+
+
 class _SubclassedAttention(AttentionRope):
     """timm's RoPE attention under another type, which the export attention does not claim to reproduce."""
 
@@ -361,6 +369,32 @@ class TestPECoreEncoder:
         assert all(block.attn.half_rope_rows is not None for block in encoder.model.blocks)
         _assert_export_matches_eager(adapted, exported)
 
+    @pytest.mark.parametrize(
+        "register_hook",
+        [
+            pytest.param(_register_output_doubling_hook, id="forward-hook"),
+            pytest.param(_register_input_doubling_pre_hook, id="forward-pre-hook"),
+        ],
+    )
+    def test_export_runs_hooks_on_a_plain_linear_qkv(self, register_hook: Callable[[torch.nn.Module], None]) -> None:
+        """A hooked ``nn.Linear`` qkv keeps its type, but reading its weight would skip the hook in the export graph.
+
+        ``torch.nn.utils.prune`` is a real case: it recomputes ``weight`` in a forward pre-hook.
+        """
+        encoder = _encoder(patch_size=20, num_windows=2, grid=8).eval()
+        for block in encoder.model.blocks:
+            register_hook(block.attn.qkv)
+        images = torch.randn(1, 3, 160, 160)
+        with torch.no_grad():
+            hooked = encoder(images)
+
+        encoder.export()
+        with torch.no_grad():
+            exported = encoder(images)
+
+        assert all(block.attn.half_rope_rows is not None for block in encoder.model.blocks)
+        _assert_export_matches_eager(hooked, exported)
+
     @_requires_peft
     def test_lora_adapters_move_features_far_beyond_the_export_tolerance(self) -> None:
         """The adapters of the unmerged-adapter export test change every feature map by over 1000x its tolerance.
@@ -459,6 +493,9 @@ class TestPECoreEncoder:
         assert not strided_slices(graph.node, constants)
         assert not [node for node in graph.node if node.op_type == "Neg"]
         assert not constant_gathers(graph.node, constants)
+        # A qkv that stopped folding would gather its output at run time: only shape arithmetic may gather.
+        producers = {output: node.op_type for node in graph.node for output in node.output}
+        assert all(producers.get(node.input[0]) == "Shape" for node in graph.node if node.op_type == "Gather")
 
     def test_repeated_export_shapes_match_a_single_bake(self) -> None:
         """Baking 200x200 and then 240x240 gives the pos_embed of a single 240x240 bake.

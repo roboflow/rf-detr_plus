@@ -159,12 +159,14 @@ def _export_attention_forward(
     half_layout = rows is not None and rope is not None and not compact_cpu
     if half_layout:
         rows = rows.to(x.device)
-        if type(self.qkv) is nn.Linear:
+        hooked = self.qkv._forward_hooks or self.qkv._forward_pre_hooks
+        if type(self.qkv) is nn.Linear and not hooked:
             bias = None if self.qkv.bias is None else self.qkv.bias[rows]
             qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
         else:
-            # A wrapper such as PEFT's unmerged LoRA/DoRA layer adds terms its base ``weight`` lacks: run it and gather
-            # its output channels, which equals gathering the effective weight's rows.
+            # A wrapper such as PEFT's unmerged LoRA/DoRA layer adds terms its base ``weight`` lacks, and a hook (the
+            # pre-hook of ``torch.nn.utils.prune``) changes what the module computes: run it and gather its output
+            # channels, which equals gathering the effective weight's rows.
             qkv = self.qkv(x)[..., rows]
     else:
         qkv = self.qkv(x)
@@ -419,17 +421,18 @@ class PECoreEncoder(nn.Module):
 
         Runtime pos_embed resampling uses antialiased bicubic interpolation, which ONNX cannot express. Attention also
         switches to :func:`_export_attention_forward`, which computes the same values up to floating-point rounding
-        with a graph onnx2tf converts; a block it cannot reproduce keeps timm's forward, with a warning. Eager use
-        after ``export()`` sees the model in its baked, export-time configuration. Idempotent for an unchanged
-        ``shape``; after ``shape`` changes, the next call re-bakes from the original position embedding so
-        interpolation losses never accumulate.
+        without the empty slice onnx2tf misreads (TFLite conversion of the half layout below is untested); a block it
+        cannot reproduce keeps timm's forward, with a warning. Eager use after ``export()`` sees the model in its
+        baked, export-time configuration. Idempotent for an unchanged ``shape``; after ``shape`` changes, the next call
+        re-bakes from the original position embedding so interpolation losses never accumulate.
 
         If every block switches, none uses ``rotate_half`` and every q/k norm is an ``nn.Identity``, the half RoPE
         layout is switched on as well: each block's ``half_rope_rows`` re-orders its q and k channels evens then odds
         per head, and :meth:`rope_for_grid` returns its rows in the matching order with rotate-half's sign folded into
-        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A plain ``nn.Linear`` qkv has
-        its weight and bias rows gathered, which the constant folding of ONNX export removes; any other qkv, such as an
-        unmerged PEFT LoRA or DoRA layer, runs as is and has its output channels gathered at run time. Otherwise every
+        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A plain ``nn.Linear`` qkv without
+        forward hooks has its weight and bias rows gathered, which the constant folding of ONNX export removes; any
+        other qkv, such as an unmerged PEFT LoRA or DoRA layer or a pruned linear, runs as is and has its output
+        channels gathered at run time. Otherwise every
         ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact CPU export of
         ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
         """

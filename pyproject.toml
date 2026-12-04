@@ -77,7 +77,7 @@ tests = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/roboflow/rf-detr-plus"
+Homepage = "https://github.com/roboflow/rf-detr_plus"
 
 [tool.setuptools]
 include-package-data = false
