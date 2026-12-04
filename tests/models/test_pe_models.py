@@ -43,6 +43,9 @@ _MODELS = {
     "pico": (RFDETRPico, RFDETRPicoConfig),
 }
 _SIZES = [pytest.param(name, id=name) for name in _MODELS]
+#: CI jobs on some Windows runners died with an illegal instruction (0xc000001d) in CPU bfloat16 inference. The crash
+#: ends the whole pytest process. Third-party reports blame PyTorch's oneDNN AMX kernels; not confirmed here.
+_requires_no_windows = pytest.mark.skipif(sys.platform == "win32", reason="CPU bfloat16 can kill Windows runners")
 
 
 @pytest.fixture(scope="module")
@@ -319,7 +322,7 @@ class TestBackboneLoraExport:
     [
         pytest.param(False, torch.float32, id="eager-fp32"),
         pytest.param(True, torch.float32, id="traced-fp32"),
-        pytest.param(True, torch.bfloat16, id="traced-bf16"),
+        pytest.param(True, torch.bfloat16, id="traced-bf16", marks=_requires_no_windows),
     ],
 )
 def test_inference_optimization_matches_eager_predictions(
