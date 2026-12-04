@@ -66,6 +66,13 @@ dev = [
     "pre-commit",
 ]
 
+# Fixes the ONNX Runtime release that scores the quantization accuracy tests, so a new release cannot change the measured
+# AP unnoticed. Install it beside the `onnx` extra. The marker leaves Python 3.10 free, where core caps ONNX Runtime
+# below 1.24.
+pin-onnx = [
+    "onnxruntime==1.32.0; python_version >= '3.11'",
+]
+
 tests = [
   "pytest>=9.2.0,<10",
   "pytest-cov>=7.1.0,<8",

@@ -38,10 +38,8 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           activate-environment: true
 
-      # `onnxruntime` is pinned so a new release cannot change the measured AP unnoticed. The pin does not explain why
-      # the drop differs between runs: runs on one version differed too.
       - name: 🚀 Install Packages
-        run: uv pip install -e ".[onnx]" --group tests "onnxruntime==1.32.0"
+        run: uv pip install -e ".[onnx]" --group tests --group pin-onnx
 
       # The `download_coco_val` fixture fetches COCO val2017 (about 1 GB) into `data/` beside the checkout
       # (`parents[2]` of `tests/conftest.py`) when it is missing. `actions/cache` rejects a path with `..`, so the

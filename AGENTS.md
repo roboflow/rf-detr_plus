@@ -71,7 +71,7 @@ uv sync --all-groups --all-extras
 See `pyproject.toml` for complete dependency specifications:
 
 - **Core:** `rfdetr>=1.12.0,<2` (Base RF-DETR package with all core dependencies; 1.12.0 adds the backbone registry the PE-Core-T models need) and `timm>=1.0.27,<2` (PE-Core-T trunk).
-- **Development:** `tests`, `build`, `dev` groups
+- **Development:** `tests`, `build`, `dev` groups, and `pin-onnx` (the ONNX Runtime release the quantization CI scores with; change the version there, not in a workflow)
 
 **Important:** RF-DETR+ is an extension package that depends on the base `rfdetr` package. All core model architecture, training logic, and utilities come from `rfdetr`.
 

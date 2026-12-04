@@ -131,6 +131,7 @@ uv sync --all-groups --all-extras
 uv sync --group tests --extra onnx  # Testing dependencies and the ONNX tooling
 uv sync --group build      # Build tools only
 uv sync --group dev        # Development tools (pre-commit)
+uv sync --group tests --group pin-onnx --extra onnx  # Testing with the ONNX Runtime release of the quantization CI
 ```
 
 **Important:** Always run `uv sync` after pulling changes to ensure your dependencies are up to date.
