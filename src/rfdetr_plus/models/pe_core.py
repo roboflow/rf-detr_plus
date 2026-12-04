@@ -137,18 +137,19 @@ def _source_file(function: object) -> str:
 
 
 def _calls_as_stock_linear(module: nn.Module) -> bool:
-    """Whether calling *module* is ``linear(x, module.weight, module.bias)``, as far as these checks can tell.
+    """Whether calling *module* looks like ``linear(x, module.weight, module.bias)``.
 
-    Only then may the export read the weight instead of calling the module. The checks pass when: the type is
-    ``nn.Linear``; ``forward`` is the one in torch's ``linear`` source; ``__call__``, ``_call_impl`` and
-    ``_slow_forward`` (the path a module call takes while ``torch.jit`` traces) are written in torch, which includes the
-    wrappers torch's own tracers install (``torch.export`` swaps ``nn.Module.__call__``), so a patch of these from
-    elsewhere counts as modified whether it was applied before or after this module was imported; the instance shadows
-    no method of the class and holds no compiled call; and no forward or forward pre-hook is registered, on the module
-    or for all modules.
+    Only then may the export read the weight instead of calling the module. These modifications are detected: a wrapper
+    module or subclass, a forward or forward pre-hook (on the module or for all modules), a compiled call, and a method
+    replaced on the instance, such as ``forward``.
 
-    Patches of ``nn.Linear`` attribute lookup (``__getattribute__``) and of other ``torch`` internals these checks do
-    not read are unsupported: they go undetected, and the export may leave what they compute out of the graph.
+    Monkeypatching ``nn.Linear`` or other ``torch`` internals on the class is unsupported, and detection there is best
+    effort: ``forward`` counts as modified unless it is the one in torch's ``linear`` source, and ``__call__``,
+    ``_call_impl`` and ``_slow_forward`` (the path a module call takes while ``torch.jit`` traces) count as modified
+    unless their code is in a ``torch`` source file, which lets the wrappers torch's own tracers install pass
+    (``torch.export`` swaps ``nn.Module.__call__``). A patch these checks miss, for example one wrapped in a ``torch``
+    decorator or one of attribute lookup (``__getattribute__``), may be left out of the exported graph without a
+    warning.
     """
     if type(module) is not nn.Linear:
         return False
@@ -479,10 +480,10 @@ class PECoreEncoder(nn.Module):
         sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A qkv that passes
         :func:`_calls_as_stock_linear` has its weight and bias rows gathered, which the constant folding of ONNX export
         removes; one that fails it, for example an unmerged PEFT LoRA or DoRA layer or a pruned linear, runs as is, with
-        a warning, and has its output channels gathered at run time. Patching ``nn.Linear`` attribute lookup or other
-        ``torch`` internals that function does not check is unsupported. Otherwise every ``half_rope_rows`` is ``None``
-        and RoPE keeps timm's channel order. The compact CPU export of ``export_cpu_onnx()`` ignores the half layout
-        while it traces and keeps the interleaved order.
+        a warning, and has its output channels gathered at run time. Monkeypatching ``nn.Linear`` or other ``torch``
+        internals on the class is unsupported: detection there is best effort, and a missed patch may be left out of the
+        exported graph. Otherwise every ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact
+        CPU export of ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
         """
         grid = (self.shape[0] // self.patch_size, self.shape[1] // self.patch_size)
         baked_grid = tuple(self.model.patch_embed.grid_size)
