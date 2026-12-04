@@ -162,10 +162,11 @@ debugging/
 # AI assistant artifacts
 .cache/
 .claude/state/
+.claude/worktrees/
 .plans/
 .reports/
 .temp/
 releases/
 
 # Local copies of benchmark notebooks
-notebooks/
+/notebooks/

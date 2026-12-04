@@ -11,11 +11,12 @@ import numpy as np
 import PIL.Image
 import pytest
 from rfdetr.datasets._develop import (
-    _COCO_URLS,
     _download_and_extract,
     _download_lock,
 )
 from rfdetr.utilities.reproducibility import seed_all
+
+from tests._coco import fetch_coco_val
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_DIR = _PROJECT_ROOT / "data"
@@ -23,22 +24,13 @@ _DATA_DIR = _PROJECT_ROOT / "data"
 
 @pytest.fixture(scope="session")
 def download_coco_val() -> tuple[Path, Path]:
-    """Download COCO val2017 images and annotations if not already present.
+    """Download COCO val2017 images and annotations if not already present, and verify their content.
 
     Returns:
         Tuple containing the images root directory and annotations file path.
     """
-    images_root = _DATA_DIR / "val2017"
-    annotations_path = _DATA_DIR / "annotations" / "instances_val2017.json"
-
-    lock_path = _DATA_DIR / ".coco_download.lock"
-    with _download_lock(lock_path):
-        if not images_root.exists():
-            _download_and_extract(_COCO_URLS["val2017"], _DATA_DIR)
-        if not annotations_path.exists():
-            _download_and_extract(_COCO_URLS["annotations"], _DATA_DIR)
-
-    return images_root, annotations_path
+    with _download_lock(_DATA_DIR / ".coco_download.lock"):
+        return fetch_coco_val(_DATA_DIR, _download_and_extract)
 
 
 @pytest.fixture(autouse=True)

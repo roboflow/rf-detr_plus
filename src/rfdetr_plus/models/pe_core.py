@@ -16,7 +16,9 @@ Importing this module registers :class:`PECoreBackbone` with ``rfdetr`` for ``Mo
 from __future__ import annotations
 
 import math
+import os
 import types
+import warnings
 from contextvars import ContextVar
 from typing import Any
 
@@ -128,6 +130,48 @@ def _half_rope_table(rope: Tensor) -> Tensor:
     return torch.cat([-sin[..., : dim // 2], sin[..., dim // 2 :], cos], dim=-1)
 
 
+def _source_file(function: object) -> str:
+    """The file *function* is written in, or ``""`` when it carries no Python code."""
+    code = getattr(function, "__code__", None)
+    return "" if code is None else code.co_filename
+
+
+def _calls_as_stock_linear(module: nn.Module) -> bool:
+    """Whether calling *module* looks like ``linear(x, module.weight, module.bias)``.
+
+    Only then may the export read the weight instead of calling the module. These modifications are detected: a wrapper
+    module or subclass, a forward or forward pre-hook (on the module or for all modules), a compiled call, and a method
+    replaced on the instance, such as ``forward``.
+
+    Monkeypatching ``nn.Linear`` or other ``torch`` internals on the class is unsupported, and detection there is best
+    effort: ``forward`` counts as modified unless it is the one in torch's ``linear`` source, and ``__call__``,
+    ``_call_impl`` and ``_slow_forward`` (the path a module call takes while ``torch.jit`` traces) count as modified
+    unless their code is in a ``torch`` source file, which lets the wrappers torch's own tracers install pass
+    (``torch.export`` swaps ``nn.Module.__call__``). A patch these checks miss, for example one wrapped in a ``torch``
+    decorator or one of attribute lookup (``__getattribute__``), may be left out of the exported graph without a
+    warning.
+    """
+    if type(module) is not nn.Linear:
+        return False
+    torch_source = os.path.dirname(torch.__file__) + os.sep
+    dispatch = (nn.Linear.__call__, nn.Linear._call_impl, nn.Linear._slow_forward)
+    stock_class = (
+        getattr(nn.Linear.forward, "__qualname__", None) == "Linear.forward"
+        and _source_file(nn.Linear.forward) == nn.modules.linear.__file__
+        and all(_source_file(function).startswith(torch_source) for function in dispatch)
+    )
+    shadows = any(callable(getattr(nn.Linear, name, None)) for name in vars(module))
+    stock_instance = not shadows and module._compiled_call_impl is None
+    registry = nn.modules.module
+    hooked = (
+        module._forward_hooks
+        or module._forward_pre_hooks
+        or registry._global_forward_hooks
+        or registry._global_forward_pre_hooks
+    )
+    return stock_class and stock_instance and not hooked
+
+
 def _export_attention_forward(
     self: AttentionRope,
     x: Tensor,
@@ -145,7 +189,8 @@ def _export_attention_forward(
     when it is off (``timm.layers.set_exportable`` turns it off for export). The explicit path takes no causal mask.
 
     With ``half_rope_rows`` set by :meth:`PECoreEncoder.export`, q and k come out of the qkv projection in half-RoPE
-    channel order (a constant row gather of the weight, folded at export) and RoPE rotates two contiguous halves
+    channel order (a row gather of the weight, folded at export, when :func:`_calls_as_stock_linear` holds; otherwise a
+    gather of the qkv output at run time) and RoPE rotates two contiguous halves
     against the table :meth:`PECoreEncoder.rope_for_grid` re-orders to match, instead of timm's interleaved
     ``x[..., ::2]`` / ``x[..., 1::2]`` stride-2 slices, which are slow on Qualcomm HTP, ONNX Runtime CPU and CoreML.
     Attention is unchanged: q.k is invariant under a permutation shared by q and k, and v keeps its order.
@@ -159,12 +204,17 @@ def _export_attention_forward(
     half_layout = rows is not None and rope is not None and not compact_cpu
     if half_layout:
         rows = rows.to(x.device)
-        if type(self.qkv) is nn.Linear:
+        if _calls_as_stock_linear(self.qkv):
             bias = None if self.qkv.bias is None else self.qkv.bias[rows]
             qkv = torch.nn.functional.linear(x, self.qkv.weight[rows], bias)
         else:
-            # A wrapper such as PEFT's unmerged LoRA/DoRA layer adds terms its base ``weight`` lacks: run it and gather
-            # its output channels, which equals gathering the effective weight's rows.
+            # Calling this qkv may compute something its ``weight`` alone does not (PEFT's unmerged LoRA/DoRA terms,
+            # a pruning pre-hook): run it and gather its output channels, which equals gathering the effective rows.
+            warnings.warn(
+                "A PE-Core-T qkv is not called as a stock nn.Linear (for example it is wrapped, hooked or patched), so "
+                "export gathers its output at run time, which is slower on some runtimes.",
+                stacklevel=1,
+            )
             qkv = self.qkv(x)[..., rows]
     else:
         qkv = self.qkv(x)
@@ -419,19 +469,21 @@ class PECoreEncoder(nn.Module):
 
         Runtime pos_embed resampling uses antialiased bicubic interpolation, which ONNX cannot express. Attention also
         switches to :func:`_export_attention_forward`, which computes the same values up to floating-point rounding
-        with a graph onnx2tf converts; a block it cannot reproduce keeps timm's forward, with a warning. Eager use
-        after ``export()`` sees the model in its baked, export-time configuration. Idempotent for an unchanged
-        ``shape``; after ``shape`` changes, the next call re-bakes from the original position embedding so
-        interpolation losses never accumulate.
+        without the empty slice onnx2tf misreads (TFLite conversion of the half layout below is untested); a block it
+        cannot reproduce keeps timm's forward, with a warning. Eager use after ``export()`` sees the model in its
+        baked, export-time configuration. Idempotent for an unchanged ``shape``; after ``shape`` changes, the next call
+        re-bakes from the original position embedding so interpolation losses never accumulate.
 
         If every block switches, none uses ``rotate_half`` and every q/k norm is an ``nn.Identity``, the half RoPE
         layout is switched on as well: each block's ``half_rope_rows`` re-orders its q and k channels evens then odds
         per head, and :meth:`rope_for_grid` returns its rows in the matching order with rotate-half's sign folded into
-        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A plain ``nn.Linear`` qkv has
-        its weight and bias rows gathered, which the constant folding of ONNX export removes; any other qkv, such as an
-        unmerged PEFT LoRA or DoRA layer, runs as is and has its output channels gathered at run time. Otherwise every
-        ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact CPU export of
-        ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
+        sin, so RoPE rotates two contiguous channel halves instead of stride-2 slices. A qkv that passes
+        :func:`_calls_as_stock_linear` has its weight and bias rows gathered, which the constant folding of ONNX export
+        removes; one that fails it, for example an unmerged PEFT LoRA or DoRA layer or a pruned linear, runs as is, with
+        a warning, and has its output channels gathered at run time. Monkeypatching ``nn.Linear`` or other ``torch``
+        internals on the class is unsupported: detection there is best effort, and a missed patch may be left out of the
+        exported graph. Otherwise every ``half_rope_rows`` is ``None`` and RoPE keeps timm's channel order. The compact
+        CPU export of ``export_cpu_onnx()`` ignores the half layout while it traces and keeps the interleaved order.
         """
         grid = (self.shape[0] // self.patch_size, self.shape[1] // self.patch_size)
         baked_grid = tuple(self.model.patch_embed.grid_size)

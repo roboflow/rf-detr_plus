@@ -121,8 +121,8 @@ pip install uv
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR_USERNAME/rf-detr-plus.git
-cd rf-detr-plus
+git clone https://github.com/YOUR_USERNAME/rf-detr_plus.git
+cd rf-detr_plus
 
 # Install all development dependencies, including the `onnx` extra the export tests need
 uv sync --all-groups --all-extras
@@ -131,6 +131,7 @@ uv sync --all-groups --all-extras
 uv sync --group tests --extra onnx  # Testing dependencies and the ONNX tooling
 uv sync --group build      # Build tools only
 uv sync --group dev        # Development tools (pre-commit)
+uv sync --group tests --group pin-onnx --extra onnx  # Testing with the ONNX Runtime release of the quantization CI
 ```
 
 **Important:** Always run `uv sync` after pulling changes to ensure your dependencies are up to date.
@@ -302,7 +303,7 @@ Our continuous integration tests run on:
 
 - **Operating Systems:** Ubuntu, Windows, macOS
 - **Python Versions:** 3.10, 3.11, 3.12, 3.13
-- **CPU Workflow:** `pytest -m "not gpu and not quantization"` - Runs on all OS/Python combinations
+- **CPU Workflow:** `pytest -m "not gpu and not quantization"` - Ubuntu on Python 3.10-3.13 (plus the lowest supported `timm` on 3.12), Windows and macOS on 3.10 and 3.13
 - **GPU Workflow:** `pytest -m gpu` - Runs separately on GPU infrastructure
 - **Quantization Workflow:** `pytest -m quantization` - Accuracy drop of the quantized exports on COCO val2017; runs separately on one CPU runner
 

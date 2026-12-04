@@ -39,15 +39,23 @@ jobs:
           activate-environment: true
 
       - name: 🚀 Install Packages
-        run: uv pip install -e ".[onnx]" --group tests
+        run: uv pip install -e ".[onnx]" --group tests --group pin-onnx
 
       # The `download_coco_val` fixture fetches COCO val2017 (about 1 GB) into `data/` beside the checkout
-      # (`parents[2]` of `tests/conftest.py`, so `../data` from the workspace) when it is missing.
+      # (`parents[2]` of `tests/conftest.py`) when it is missing. `actions/cache` rejects a path with `..`, so the
+      # directory is spelled out as an absolute path.
+      - name: 📂 Locate the COCO directory
+        run: echo "COCO_DATA_DIR=$(dirname "$GITHUB_WORKSPACE")/data" >> "$GITHUB_ENV"
+
       - name: 💾 Cache COCO val2017
         uses: actions/cache@v6
         with:
-          path: ../data
-          key: coco-val2017-v1
+          path: ${{ env.COCO_DATA_DIR }}
+          key: coco-val2017-v2
+
+      # The compact INT8 AP drop differs between CI runs, cause unproven; the runner label does not fix a CPU, so record it.
+      - name: 🔎 Record the runner CPU
+        run: lscpu
 
       - name: 🧪 Run the Quantization Tests
         run: pytest tests/ -m quantization -s

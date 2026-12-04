@@ -71,7 +71,7 @@ uv sync --all-groups --all-extras
 See `pyproject.toml` for complete dependency specifications:
 
 - **Core:** `rfdetr>=1.12.0,<2` (Base RF-DETR package with all core dependencies; 1.12.0 adds the backbone registry the PE-Core-T models need) and `timm>=1.0.27,<2` (PE-Core-T trunk).
-- **Development:** `tests`, `build`, `dev` groups
+- **Development:** `tests`, `build`, `dev` groups, and `pin-onnx` (the ONNX Runtime release the quantization CI scores with; change the version there, not in a workflow)
 
 **Important:** RF-DETR+ is an extension package that depends on the base `rfdetr` package. All core model architecture, training logic, and utilities come from `rfdetr`.
 
@@ -92,7 +92,7 @@ uv run --no-sync pytest src/ tests/ -m "not gpu and not quantization" --cov=rfde
 # GPU tests (requires GPU)
 uv run --no-sync pytest src/ tests/ -m gpu
 
-# Quantization accuracy-drop tests (download COCO val2017 and weights, several minutes on CPU)
+# Quantization accuracy-drop tests (download COCO val2017 and weights, over ten minutes on CPU)
 uv run --no-sync pytest tests/ -m quantization -s
 
 # Pre-commit checks (ALWAYS run before committing)
@@ -120,6 +120,7 @@ pre-commit run --all-files
 - Use absolute imports in tests, including imports from other test modules and helpers (for example, `from tests.models.helpers import ...`).
 - Patch with the `mocker` fixture (`pytest-mock`, in the `tests` group) in preference to `with patch(...)` blocks and `@patch` stacks. Keep a `with` block only where a patch must end before the end of the test. Use `monkeypatch` for environment variables, `sys.modules` and attributes.
 - Group related tests in classes
+- Keep test names short: drop filler words such as `a`, `an`, `the`, `that`, `when` and `is`
 - Use `pytest.param(..., id="name")` only for a function, object, compound setup passed as one case, a per-case mark, or when the raw value would produce an unclear/empty ID (e.g., `""`); use bare string/number/boolean/`None` values otherwise, and do not maintain a parallel `ids` list
 - Mark GPU/heavy tests with `@pytest.mark.gpu`
 - Never use `pytest.importorskip`, and do not use `pytest.skip()` for missing optional dependencies (a pre-commit hook enforces this). Gate such tests with a named `pytest.mark.skipif` decorator applied to the test, the class, or a `pytest.param(..., marks=...)` case, never through a module-level `pytestmark`: a gate there is easy to overlook when a test is added later. Name every skip marker `_requires_<what the test needs>` (`_requires_cuda`, `_requires_no_cuda` for a test that needs it absent), private by its leading underscore, and never write an inline `pytest.mark.skipif(...)` condition on a test, class or case, device and platform gates included; a gate two or more modules use lives in `tests/_markers.py`. Import the optional package locally inside the test or helper. Reserve in-body `pytest.skip()` for conditions that can only be discovered at runtime
@@ -234,10 +235,10 @@ GitHub Actions workflows in `.github/workflows/`:
 
 ## Additional Resources
 
-- **RF-DETR+ Repository:** https://github.com/roboflow/rf-detr-plus
+- **RF-DETR+ Repository:** https://github.com/roboflow/rf-detr_plus
 - **Base RF-DETR Repository:** https://github.com/roboflow/rf-detr
 - **Base RF-DETR Documentation:** https://rfdetr.roboflow.com
-- **Issues:** https://github.com/roboflow/rf-detr-plus/issues
+- **Issues:** https://github.com/roboflow/rf-detr_plus/issues
 - **Discord:** https://discord.gg/GbfgXGJ8Bk
 - **Contributing:** [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)
 - **Copilot Instructions:** [.github/copilot-instructions.md](.github/copilot-instructions.md)

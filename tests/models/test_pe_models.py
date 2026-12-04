@@ -43,6 +43,9 @@ _MODELS = {
     "pico": (RFDETRPico, RFDETRPicoConfig),
 }
 _SIZES = [pytest.param(name, id=name) for name in _MODELS]
+#: CI jobs on some Windows runners died with an illegal instruction (0xc000001d) in CPU bfloat16 inference. The crash
+#: ends the whole pytest process. Third-party reports blame PyTorch's oneDNN AMX kernels; not confirmed here.
+_requires_no_windows = pytest.mark.skipif(sys.platform == "win32", reason="CPU bfloat16 can kill Windows runners")
 
 
 @pytest.fixture(scope="module")
@@ -220,6 +223,25 @@ def test_backbone_lora_adapts_the_pe_attention(fake_checkpoints: dict[str, Path]
 _LORA_MERGE_ATOL = 1e-4
 
 
+#: Logit tolerance between a ``backbone_lora=True`` detector's ONNX file in ONNX Runtime and the adapted eager one.
+#: They differ by about 1e-5; dropping the adapters moves the logits by about 0.016 (both measured).
+_LORA_ARTIFACT_ATOL = 1e-4
+
+
+def _seeded_image(shape: tuple[int, ...] | list[int]) -> np.ndarray:
+    """The random input image shared by the eager and ONNX Runtime comparisons."""
+    return np.random.default_rng(42).normal(size=shape).astype(np.float32)
+
+
+def _eager_sorted_logits(model: RFDETR) -> np.ndarray:
+    """Logits of the eager network on the seeded image, sorted along the query axis."""
+    resolution = model.model_config.resolution
+    image = torch.from_numpy(_seeded_image((1, 3, resolution, resolution)))
+    with torch.no_grad():
+        outputs = model.model.model(NestedTensor(image, torch.zeros(1, resolution, resolution, dtype=torch.bool)))
+    return np.sort(outputs["pred_logits"].numpy(), axis=1)
+
+
 @pytest.fixture
 def lora_atto(fake_checkpoints: dict[str, Path]) -> RFDETR:
     """Atto with ``backbone_lora=True`` DoRA adapters holding nonzero weights, in eval mode."""
@@ -252,6 +274,31 @@ class TestBackboneLoraExport:
         assert all(block.attn.half_rope_rows is not None for block in exported_encoder.model.blocks)
         torch.testing.assert_close(exported, adapted, rtol=0, atol=_LORA_MERGE_ATOL)
 
+    @_requires_onnx
+    def test_onnx_artifact_matches_adapted_eager_logits(self, lora_atto: RFDETR, tmp_path: Path) -> None:
+        """The file the public ONNX export writes keeps the adapters: ONNX Runtime gives the adapted eager logits.
+
+        Logits are sorted along the query axis, because fp32 rounding can reorder the selected queries.
+        """
+        adapted = _eager_sorted_logits(lora_atto)
+
+        path = Path(lora_atto.export(format="onnx", output_dir=str(tmp_path), verbose=False))
+        _, logits = _run_onnx(path)
+
+        np.testing.assert_allclose(np.sort(logits, axis=1), adapted, rtol=0, atol=_LORA_ARTIFACT_ATOL)
+
+    def test_adapters_move_logits_far_beyond_artifact_tolerance(self, lora_atto: RFDETR) -> None:
+        """Control for the artifact comparison: dropping the adapters moves the logits by over 50x its tolerance."""
+        adapted = _eager_sorted_logits(lora_atto)
+        with torch.no_grad():
+            for name, param in lora_atto.model.model.backbone[0].encoder.named_parameters():
+                if "lora_B" in name:
+                    param.zero_()
+
+        plain = _eager_sorted_logits(lora_atto)
+
+        assert np.abs(adapted - plain).max() > 50 * _LORA_ARTIFACT_ATOL
+
     def test_adapters_move_features_far_beyond_the_merge_tolerance(self, lora_atto: RFDETR) -> None:
         """The adapters change every encoder feature map by over 100x the export comparison's tolerance.
 
@@ -275,7 +322,7 @@ class TestBackboneLoraExport:
     [
         pytest.param(False, torch.float32, id="eager-fp32"),
         pytest.param(True, torch.float32, id="traced-fp32"),
-        pytest.param(True, torch.bfloat16, id="traced-bf16"),
+        pytest.param(True, torch.bfloat16, id="traced-bf16", marks=_requires_no_windows),
     ],
 )
 def test_inference_optimization_matches_eager_predictions(
@@ -352,7 +399,7 @@ def _run_onnx(path: Path) -> tuple[np.ndarray, np.ndarray]:
     options.intra_op_num_threads = 2
     session = onnxruntime.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
     input_info = session.get_inputs()[0]
-    image = np.random.default_rng(42).normal(size=input_info.shape).astype(np.float32)
+    image = _seeded_image(input_info.shape)
     boxes, logits = session.run(["dets", "labels"], {input_info.name: image})
     return boxes, logits
 
@@ -440,6 +487,18 @@ class TestFp32OnnxExportGraph:
         assert encoder_nodes
         assert not strided
         assert not [node.name for node in encoder_nodes if node.op_type == "Neg"]
+
+    def test_encoder_gathers_only_for_shape_arithmetic(self, cpu_export: _CpuExport) -> None:
+        """The qkv row order is folded into the weights: no encoder gather re-orders a tensor at run time."""
+        import onnx  # local: the package is optional
+
+        graph = onnx.load(cpu_export.fp32_path).graph
+        producers = {output: node.op_type for node in graph.node for output in node.output}
+
+        gathers = [node for node in graph.node if "/encoder/" in node.name and node.op_type == "Gather"]
+
+        assert gathers
+        assert not [node.name for node in gathers if producers.get(node.input[0]) != "Shape"]
 
 
 @_requires_onnx
