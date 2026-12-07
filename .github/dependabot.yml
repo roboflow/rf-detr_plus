@@ -40,7 +40,6 @@ updates:
         patterns:
           - "*" # Groups ALL GitHub Actions updates into single PR
 
-
 # Additional notes:
 # - Pip updates: Individual PRs per package (no group).
 # - Reviews: Uses .github/CODEOWNERS automatically.
