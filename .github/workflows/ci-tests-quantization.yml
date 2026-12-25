@@ -27,13 +27,13 @@ jobs:
     name: Accuracy drop of quantized exports
     if: github.event_name == 'push' || !github.event.pull_request.draft
     timeout-minutes: 60
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     steps:
       - name: 📥 Checkout the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: 🐍 Install uv and set Python version
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           activate-environment: true
@@ -48,7 +48,7 @@ jobs:
         run: echo "COCO_DATA_DIR=$(dirname "$GITHUB_WORKSPACE")/data" >> "$GITHUB_ENV"
 
       - name: 💾 Cache COCO val2017
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.COCO_DATA_DIR }}
           key: coco-val2017-v2
