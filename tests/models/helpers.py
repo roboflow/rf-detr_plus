@@ -41,6 +41,25 @@ def perturb_lora_b(module: nn.Module, std: float = LORA_B_STD) -> None:
             param.normal_(0.0, std)
 
 
+def torchscript_trace(
+    module: nn.Module, example_inputs: torch.Tensor | tuple[torch.Tensor, ...], **kwargs: bool
+) -> torch.jit.ScriptModule:
+    """Trace *module* with the TorchScript tracer on any supported PyTorch.
+
+    PyTorch 2.16 removed the public ``torch.jit.trace`` and keeps the tracer in ``torch.jit._trace``.
+
+    Args:
+        module: Module to trace.
+        example_inputs: Input the trace runs on.
+        **kwargs: Flags passed to the tracer, such as ``check_trace`` or ``strict``.
+
+    Returns:
+        The traced module.
+    """
+    trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
+    return trace(module, example_inputs, **kwargs)
+
+
 def onnx_constants(graph: GraphProto) -> dict[str, np.ndarray]:
     """Values of an ONNX graph's initializers and ``Constant`` node outputs, by tensor name.
 
