@@ -37,7 +37,7 @@ from rfdetr_plus.models.pe_core import (
     undo_windowing,
 )
 from tests._markers import _requires_onnx, _requires_peft
-from tests.models.helpers import constant_gathers, onnx_constants, perturb_lora_b, strided_slices
+from tests.models.helpers import constant_gathers, onnx_constants, perturb_lora_b, strided_slices, torchscript_trace
 
 _OUT_FEATURE_INDEXES = [2, 5, 8, 11]
 #: Absolute tolerance ``torch.testing.assert_close`` applies to float32, and so ``_assert_export_matches_eager``.
@@ -350,7 +350,7 @@ class TestPECoreEncoder:
 
         encoder.set_export_shape((160, 240))
         with torch.no_grad():
-            traced = torch.jit.trace(encoder, images, check_trace=False)
+            traced = torchscript_trace(encoder, images, check_trace=False)
             exported = traced(images)
 
         assert "upsample_bicubic2d" not in str(traced.inlined_graph)
@@ -493,11 +493,11 @@ class TestPECoreEncoder:
                 monkeypatch.setattr(qkv, "_slow_forward", lambda x, qkv=qkv: stock(qkv, x) * 1.5)
         images = torch.randn(1, 3, 160, 160)
         with torch.no_grad():
-            patched = torch.jit.trace(encoder, (images,), strict=False)(images)
+            patched = torchscript_trace(encoder, (images,), strict=False)(images)
 
         encoder.export()
         with torch.no_grad():
-            exported = torch.jit.trace(encoder, (images,), strict=False)(images)
+            exported = torchscript_trace(encoder, (images,), strict=False)(images)
 
         _assert_export_matches_eager(patched, exported)
 

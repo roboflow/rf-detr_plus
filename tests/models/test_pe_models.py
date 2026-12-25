@@ -34,7 +34,7 @@ from timm.layers import resample_abs_pos_embed
 from rfdetr_plus import RFDETRAtto, RFDETRFemto, RFDETRPico
 from rfdetr_plus.models import RFDETRAttoConfig, RFDETRFemtoConfig, RFDETRPicoConfig
 from tests._markers import _requires_onnx, _requires_peft
-from tests.models.helpers import onnx_constants, perturb_lora_b, strided_slices
+from tests.models.helpers import onnx_constants, perturb_lora_b, strided_slices, torchscript_trace
 
 _POS_EMBED_KEY = "backbone.0.encoder.model.pos_embed"
 _MODELS = {
@@ -144,7 +144,7 @@ def test_export_graph_traces_without_runtime_resampling(
     graph = _prepared_export_graph(model, shape)
 
     with torch.no_grad():
-        traced = torch.jit.trace(graph.model, graph.input_tensors, check_trace=False)
+        traced = torchscript_trace(graph.model, graph.input_tensors, check_trace=False)
         exported = traced(graph.input_tensors)
         eager_model = model.model.model.eval()
         eager = eager_model(NestedTensor(graph.input_tensors, torch.zeros(1, *shape, dtype=torch.bool)))
