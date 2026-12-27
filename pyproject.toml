@@ -76,7 +76,7 @@ pin-onnx = [
 tests = [
   "pytest>=9.2.0,<10",
   "pytest-cov>=7.1.0,<8",
-  "pytest-xdist>=3.8.0,<4",
+  "pytest-xdist>=3.9.0,<4",
   "pytest-mock>=3.17.0,<4",
   # ONNX tooling (onnx, onnxruntime, torch floor) comes from the `onnx` extra: install with `--extra onnx`.
   # Same rfdetr floor as core `dependencies` and the `onnx` extra.
